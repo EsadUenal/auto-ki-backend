@@ -26,7 +26,8 @@ from typing import Any
 # verdraengt wird und umgekehrt nicht alle Vorbehalte vom Bericht.
 _CAP_VORBEHALTE = 1500
 _CAP_NUTZER = 900
-_CAP_HINWEISE = 1600      # Kauf: Wartungs-/Rueckruf-/Risikohinweise mit Beleglage
+_CAP_HINWEISE = 1600      # Kauf: Rueckruf-/Risikohinweise mit Beleglage
+_CAP_WARTUNG = 2600       # Kauf: Wartung je Bauteil (Taetigkeit, Intervalle, Bedingungen, Marktvorbehalt zusammen)
 _CAP_PLAN = 2000          # Verkauf: Auszug aus dem Verkaufsplan
 _CAP_KEYFINDINGS = 700
 _MIN_BERICHT = 1200       # darunter wird der Bericht nur noch als Abschnittsliste gefuehrt
@@ -155,10 +156,107 @@ def _nutzerangaben(eingabe: dict | None) -> list[str]:
     return z
 
 
+# Echte Wartungskategorien der Insights (evidence.py): "wartung" (kritischer Wartungspunkt der Datenbank) und
+# "web_wartung" (quellengebundener Web-Fakt). Eine kurzbegruendung allein macht ein Insight NICHT zur Wartung.
+_WARTUNG_KATEGORIEN = ("wartung", "web_wartung")
+_TAETIGKEIT = {"pruefen": "Prüfung", "ersetzen": "Wechsel"}
+_HERKUNFT = {"verified": "geprüfter Datenbankeintrag",
+             "unverified_db": "gemeldeter Hinweis der Datenbank, nicht geprüft", "web": "Webquelle"}
+
+
+def _kurzform_aus_hinweis(h: dict) -> str | None:
+    """Strukturierte Kurzform eines Wartungshinweises (Taetigkeit, Erst-/Folgeintervall, Vorbehalte). Dieselbe
+    Funktion wie in der Kundenausgabe (kaufaktionen.wartung_kurzbegruendung); ohne Kurzform None."""
+    try:
+        from app.kaufaktionen import wartung_kurzbegruendung
+        from app.models import Wartungshinweis
+        return wartung_kurzbegruendung(Wartungshinweis.model_validate(h))
+    except Exception:  # noqa: BLE001  (aelterer/unvollstaendiger Datensatz: dann fehlt die Kurzform, nichts wird erraten)
+        return None
+
+
+def _norm(x: Any) -> str:
+    return " ".join(str(x or "").split()).casefold()
+
+
+def _wartung_eintrag(i: dict | None, h: dict | None) -> tuple[str, str, tuple[str, str]]:
+    """EIN Eintrag je Wartungspunkt: Bauteil, Taetigkeit und Intervalle (Kurzform), Bedingungen und Vorbehalte
+    stehen in EINEM Text. Fehlende Angaben bleiben unbekannt; eine Taetigkeit wird nie ergaenzt oder aus einem
+    Quellenintervall geraten. Dritter Rueckgabewert: Inhaltsschluessel (Bauteil, Text) fuer die Zusammenfuehrung."""
+    bauteil = (i or {}).get("bauteil") or (h or {}).get("bauteil") or (i or {}).get("titel") or "Wartungspunkt"
+    kurz = (i or {}).get("kurzbegruendung") or (_kurzform_aus_hinweis(h) if h else None)
+    if kurz:
+        text = " ".join(str(kurz).split())
+    elif (h or {}).get("intervall_kurz"):
+        text = " ".join(str(h["intervall_kurz"]).split())          # enthaelt die Taetigkeit bereits
+    else:
+        taet = _TAETIGKEIT.get((i or {}).get("taetigkeit") or (h or {}).get("taetigkeit") or "")
+        quelle_text = (i or {}).get("beschreibung") or (h or {}).get("intervall_text") or ""
+        text = (f"{taet}: " if taet else "Tätigkeit im Check nicht angegeben (unbekannt). ") + " ".join(str(quelle_text).split())
+    meta = []
+    if i:
+        if i.get("trust"):
+            meta.append("Herkunft: " + _HERKUNFT.get(i["trust"], str(i["trust"])))
+        if i.get("confidence"):
+            meta.append(f"Datenqualität {i['confidence']}")
+    elif h and h.get("herkunft"):
+        meta.append("Herkunft: " + {"web_wartung": "Webquelle", "db_wartung": "Fahrzeugdatenbank"}.get(h["herkunft"], str(h["herkunft"])))
+    return bauteil, f"{bauteil}: {text}" + (f" ({'; '.join(meta)})" if meta else ""), (_norm(bauteil), _norm(text))
+
+
+def _wartung_eintraege(e: dict) -> list[tuple[str, str]]:
+    """Wartungspunkte aus den Insights (echte Wartungskategorien) und den strukturierten Wartungshinweisen.
+
+    Eine evidence_id bezeichnet einen BELEG, nicht zwingend eine einzelne Arbeit: unter einer ID koennen mehrere
+    Bauteile, Taetigkeiten (Pruefung/Wechsel) oder abweichende Intervalle/Bedingungen haengen. Deshalb entscheidet
+    der INHALT (Bauteil und Text der Kurzform), nicht die ID, ob zwei Eintraege dasselbe sind. Nur inhaltsgleiche
+    Eintraege (z. B. Insight und ergaenzender Hinweis desselben Punkts) werden zusammengefuehrt; alles andere,
+    auch Widersprueche, bleibt als eigener Eintrag erhalten. Die ID dient nur dazu, einem Insight OHNE eigene
+    Kurzform den Hinweis DESSELBEN Bauteils zuzuordnen."""
+    insights = [i for i in (e.get("insights") or []) if isinstance(i, dict) and i.get("kategorie") in _WARTUNG_KATEGORIEN]
+    lk = e.get("laufleistungskontext")
+    hinweise = [h for h in ((lk or {}).get("wartungshinweise") or []) if isinstance(h, dict)] if isinstance(lk, dict) else []
+    je_id: dict[Any, list[dict]] = {}
+    for h in hinweise:
+        if h.get("evidence_id"):
+            je_id.setdefault(h["evidence_id"], []).append(h)
+    out: list[tuple[str, str]] = []
+    gesehen: set[tuple[str, str]] = set()
+
+    def _aufnehmen(eintrag: tuple[str, str, tuple[str, str]]) -> None:
+        if eintrag[2] not in gesehen:
+            gesehen.add(eintrag[2])
+            out.append((eintrag[0], eintrag[1]))
+
+    for i in insights:
+        h = None
+        if not i.get("kurzbegruendung"):
+            bt = _norm(i.get("bauteil") or i.get("titel"))
+            h = next((x for x in je_id.get(i.get("id"), []) if _norm(x.get("bauteil")) == bt), None)
+        _aufnehmen(_wartung_eintrag(i, h))
+    for h in hinweise:
+        _aufnehmen(_wartung_eintrag(None, h))
+    return out
+
+
+def _block_eintraege(eintraege: list[tuple[str, str]], cap: int, name: str, nicht: list[str]) -> list[str]:
+    """Ganze Eintraege bis `cap`; was nicht mehr ganz hineinpasst, wird NAMENTLICH als ausgelassen benannt und
+    nie teilweise uebernommen (keine Taetigkeit ohne ihren Vorbehalt, keine Erstregel ohne Folgeregel)."""
+    out: list[str] = []
+    used = 0
+    for titel, text in eintraege:
+        if used + len(text) + 1 <= cap:
+            out.append(text)
+            used += len(text) + 1
+        else:
+            nicht.append(f"{name} „{titel}“ (vollständiger Eintrag passt nicht mehr, nicht teilweise übernommen)")
+    return out
+
+
 def _hinweise_kauf(e: dict) -> list[str]:
-    """Wartungs-, Rückruf- und Risikohinweise MIT ihrer Beleglage (trust/applicability/confidence)."""
+    """Rückruf- und Risikohinweise MIT ihrer Beleglage (trust/applicability/confidence). Wartung: `_wartung_eintraege`."""
     z: list[str] = []
-    rang = {"wartung": 0, "rueckruf": 1, "motorproblem": 2, "schwachstelle": 3}
+    rang = {"rueckruf": 1, "motorproblem": 2, "schwachstelle": 3}
     insights = [i for i in (e.get("insights") or []) if isinstance(i, dict) and i.get("kategorie") in rang]
     insights.sort(key=lambda i: rang[i["kategorie"]])
     for i in insights:
@@ -256,23 +354,39 @@ _VORBEHALT_RE = re.compile(
 _EINTRAG_START = re.compile(r"^\s*(?:[-*•]\s+|\d+\.\s+)?\*\*")
 
 
+_UEBERSCHRIFT = re.compile(r"^\s*#{3,6}\s+\S")
+
+
 def _eintraege(zeilen: list[str]) -> list[list[str]]:
+    """Eintraege eines Abschnitts. Eine Markdown-Ueberschrift ("### Titel") und ihr Inhalt bis zur naechsten
+    Ueberschrift oder zum naechsten fetten Listenpunkt sind EIN Eintrag (auch ueber Leerzeilen hinweg); eigenstaendige
+    Listenpunkte ("- **Titel** ...") bleiben getrennte Eintraege."""
     bloecke: list[list[str]] = []
     cur: list[str] = []
+    in_ueberschrift = False
     for z in zeilen:
         if not z.strip():
-            if cur:
+            if cur and not in_ueberschrift:
                 bloecke.append(cur)
                 cur = []
+            elif cur:
+                cur.append(z)
             continue
-        if cur and _EINTRAG_START.match(z):
+        if _UEBERSCHRIFT.match(z):
+            if cur:
+                bloecke.append(cur)
+            cur = [z]
+            in_ueberschrift = True
+        elif cur and _EINTRAG_START.match(z):
             bloecke.append(cur)
             cur = [z]
+            in_ueberschrift = False
         else:
             cur.append(z)
     if cur:
         bloecke.append(cur)
-    return bloecke
+    # Leerzeilen am Ende eines Eintrags gehoeren nicht dazu.
+    return [[x for x in blk[: len(blk) - next((k for k, x in enumerate(reversed(blk)) if x.strip()), 0)]] for blk in bloecke]
 
 
 def _eintrag_titel(block: list[str]) -> str:
@@ -376,44 +490,75 @@ def baue_analyse_kontext(typ: str, ergebnis_json: str | dict, eingabe_json: str 
     if not bericht.strip() and len(kopf) <= 1 and not eingabe:
         return ""
 
-    teile: list[tuple[str, list[str]]] = [("KURZFASSUNG DER ANALYSE", kopf)]
+    # Bloecke in Prioritaetsreihenfolge. essential = wird nie fuer den Bericht geopfert.
+    bloecke: list[tuple[str, str, list[str], bool]] = [("kopf", "KURZFASSUNG DER ANALYSE", kopf, True)]
     v = _block(_vorbehalte(typ, e), _CAP_VORBEHALTE, "Vorbehalte und Grenzen", nicht)
     if v:
-        teile.append(("VORBEHALTE UND GRENZEN DER ANALYSE (bleiben bei jeder Wiedergabe erhalten)", v))
+        bloecke.append(("vorbehalte", "VORBEHALTE UND GRENZEN DER ANALYSE (bleiben bei jeder Wiedergabe erhalten)", v, True))
     n = _block(_nutzerangaben(eingabe), _CAP_NUTZER, "Angaben des Nutzers", nicht)
     if n:
-        teile.append(("ANGABEN DES NUTZERS (vom Nutzer eingegeben oder aus seinem Inserat; KEIN Beleg)", n))
+        bloecke.append(("nutzer", "ANGABEN DES NUTZERS (vom Nutzer eingegeben oder aus seinem Inserat; KEIN Beleg)", n, True))
     if typ == "kauf":
-        h = _block(_hinweise_kauf(e), _CAP_HINWEISE, "Wartungs-, Rückruf- und Risikohinweise", nicht)
+        w = _block_eintraege(_wartung_eintraege(e), _CAP_WARTUNG, "Wartung", nicht)
+        if w:
+            bloecke.append(("wartung", "WARTUNG JE BAUTEIL (Tätigkeit, Intervalle, Bedingungen und Vorbehalte gehören zusammen)", w, True))
+        h = _block(_hinweise_kauf(e), _CAP_HINWEISE, "Rückruf- und Risikohinweise", nicht)
         if h:
-            teile.append(("WARTUNGS-, RÜCKRUF- UND RISIKOHINWEISE MIT BELEGLAGE", h))
+            bloecke.append(("hinweise", "RÜCKRUF- UND RISIKOHINWEISE MIT BELEGLAGE", h, False))
     else:
         p = _block(_plan_verkauf(e), _CAP_PLAN, "Verkaufsplan", nicht)
         if p:
-            teile.append(("AUSZUG AUS DEM VERKAUFSPLAN (Herkunft je Angabe)", p))
+            bloecke.append(("plan", "AUSZUG AUS DEM VERKAUFSPLAN (Herkunft je Angabe)", p, False))
     k = _block(_keyfindings(e), _CAP_KEYFINDINGS, "Kernerkenntnisse", nicht)
     if k:
-        teile.append(("KERNERKENNTNISSE", k))
+        bloecke.append(("kernerkenntnisse", "KERNERKENNTNISSE", k, False))
 
-    def _rendern(blk: list[tuple[str, list[str]]]) -> str:
-        return "\n\n".join(f"### {t}\n" + "\n".join(zl) for t, zl in blk)
+    def _rendern(blk) -> str:
+        return "\n\n".join(f"### {t}\n" + "\n".join(zl) for _k, t, zl, _e in blk)
 
-    fix = _rendern(teile)
-    # Platz fuer den Bericht: Rest minus Reserve fuer die Auslassungsliste.
-    platz = max(0, max_zeichen - len(fix) - 700)
-    bericht_teile: list[str] = []
+    # Reicht der Platz fuer einen Mindestbericht nicht, werden die nicht wesentlichen Bloecke (von hinten) benannt
+    # und weggelassen, statt den Bericht oder einen wesentlichen Block zu kappen.
+    while (len(_rendern(bloecke)) > max_zeichen - _MIN_BERICHT
+           and any(not ess for _k, _t, _z, ess in bloecke)):
+        idx = max(i for i, b in enumerate(bloecke) if not b[3])
+        nicht.append(f"Block „{bloecke[idx][1].split(' (')[0]}“ (Platz)")
+        bloecke.pop(idx)
+    fix = _rendern(bloecke)
+
+    BERICHT_KOPF = "\n\n### BERICHT (Auswahl der Abschnitte)\n"
+    NICHT_KOPF = ("\n\n### NICHT IM KONTEXT (hier nicht sichtbar, aber im vollständigen Bericht des Nutzers "
+                  "möglicherweise vorhanden)\n")
+
+    def _zusammenbau(bericht_teile: list[str], nicht_liste: list[str]) -> str:
+        o = fix
+        if bericht_teile:
+            o += BERICHT_KOPF + "\n\n".join(bericht_teile)
+        if nicht_liste:
+            o += NICHT_KOPF + _kurz("; ".join(nicht_liste), 600)
+        return o
+
+    out = _zusammenbau([], nicht)
     if bericht.strip():
-        if platz >= _MIN_BERICHT:
-            bericht_teile = _bericht_auswahl(bericht, platz, nicht)
-        else:
-            nicht.append("der gesamte Bericht (Platz durch Vorbehalte und Angaben belegt)")
-    out = fix
-    if bericht_teile:
-        out += "\n\n### BERICHT (Auswahl der Abschnitte)\n" + "\n\n".join(bericht_teile)
-    if nicht:
-        liste = "; ".join(nicht)
-        out += ("\n\n### NICHT IM KONTEXT (hier nicht sichtbar, aber im vollständigen Bericht des Nutzers "
-                "möglicherweise vorhanden)\n" + _kurz(liste, 600))
-    if len(out) > max_zeichen:       # Sicherheitsnetz mit sichtbarer Marke, nie still
+        # Exakte Rechnung: alle tatsaechlich ausgegebenen Ueberschriften, Trenner und die Auslassungsliste zaehlen mit.
+        # Die Auswahl wird so lange mit kleinerem Platz wiederholt, bis das Ergebnis die Grenze einhaelt.
+        platz = max_zeichen - len(fix) - len(BERICHT_KOPF) - len(NICHT_KOPF) - 600
+        ergebnis_out = None
+        for _versuch in range(8):
+            if platz < _MIN_BERICHT:
+                break
+            n2 = list(nicht)
+            teile_b = _bericht_auswahl(bericht, platz, n2)
+            kandidat = _zusammenbau(teile_b, n2)
+            if len(kandidat) <= max_zeichen:
+                ergebnis_out = kandidat
+                break
+            platz -= (len(kandidat) - max_zeichen)
+        if ergebnis_out is None:
+            n2 = nicht + ["der gesamte Bericht (Platz durch Vorbehalte, Wartung und Angaben belegt)"]
+            ergebnis_out = _zusammenbau([], n2)
+        out = ergebnis_out
+    elif nicht:
+        out = _zusammenbau([], nicht)
+    if len(out) > max_zeichen:       # darf nach der exakten Rechnung nicht mehr vorkommen; Marke statt stillem Schnitt
         out = out[: max_zeichen - 90].rstrip() + "\n[NICHT IM KONTEXT: Rest wegen Längenbegrenzung abgeschnitten.]"
     return out

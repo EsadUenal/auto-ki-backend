@@ -218,7 +218,11 @@ check("Kontext hält die Grenze auch hier", len(c_gross) <= llm.ANALYSE_KONTEXT_
 lang_text = "Erstprüfung 105.000 km, danach 15.000 km. " * 40
 ins = {"kategorie": "wartung", "titel": "Antriebsriemen", "beschreibung": lang_text, "confidence": "niedrig", "trust": "unverified_db"}
 c_i = baue_analyse_kontext("kauf", json.dumps({"bericht": "## A\nx", "insights": [ins]}), "{}", 8000)
-check("strukturierter Wartungshinweis: Kürzung ist ausdrücklich markiert", "[…gekürzt]" in c_i)
+check("strukturierter Wartungshinweis (CHAT-1d): Eintrag kommt vollständig, ohne stille Kürzung", " ".join(lang_text.split()) in c_i and "[…gekürzt]" not in c_i)
+ins_riesig = dict(ins, beschreibung="Erstprüfung 105.000 km, danach 15.000 km. " * 120)
+c_r = baue_analyse_kontext("kauf", json.dumps({"bericht": "## A\nx", "insights": [ins_riesig]}), "{}", 8000)
+check("strukturierter Wartungshinweis zu groß: nicht teilweise übernommen, sondern namentlich als ausgelassen benannt",
+      "Erstprüfung 105.000" not in c_r.split("NICHT IM KONTEXT")[0] and "Wartung „Antriebsriemen“" in c_r)
 
 # ═══ 3. Fachregeln beider Pfade (CH-03) ════════════════════════════════════════════════════════
 print("\n[3] Fachregeln in Chat und Rückfrage")
