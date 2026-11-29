@@ -207,8 +207,15 @@ for name, bericht in (("kurzer Bericht", bericht_v), ("langer Bericht", bericht_
           "Klimaservice" not in ctx and not re.search(r"\d+\s*[–-]\s*\d+\s*(€|Euro)", ctx))
     check(f"Passat/{name}: Grenze eingehalten", len(ctx) <= llm.ANALYSE_KONTEXT_MAX, str(len(ctx)))
     if name == "langer Bericht":
-        check("Passat/lang: Vorbehalt am Berichtsende bleibt erhalten",
-              "Zwei Schlüssel sind eine Angabe des Verkäufers" in ctx)
+        # CHAT-1f: Mit Verkaufsplan zeigt die Ergebnisansicht den Plan statt des Freitext-Berichts. Der Freitext
+        # (hier das Berichtsende) ist dann NICHT Grundlage; im Freitext-Layout (ohne Plan) bleibt der Vorbehalt am
+        # Berichtsende erhalten.
+        check("Passat/lang (Plan-Layout): verborgener Berichtsfreitext ist nicht Grundlage",
+              "Zwei Schlüssel sind eine Angabe des Verkäufers" not in ctx)
+        erg_frei = {k: v for k, v in erg.items() if k != "verkaufsplan"}
+        ctx_frei = baue_analyse_kontext("verkauf", json.dumps(erg_frei), json.dumps(eingabe), llm.ANALYSE_KONTEXT_MAX)
+        check("Passat/lang (Freitext-Layout ohne Plan): Vorbehalt am Berichtsende bleibt erhalten",
+              "Zwei Schlüssel sind eine Angabe des Verkäufers" in ctx_frei)
 check("Prompt-Regel gegen Ausgabe fremder Beträge als 'Schätzung im Bericht'",
       'Nie als Schätzung "im Bericht" ausgeben' in llm._ANALYSE_SYSTEM)
 check("Prompt-Regel gegen 'dokumentarisch belegt' für Nutzerangaben",

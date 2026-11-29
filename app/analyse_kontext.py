@@ -28,7 +28,8 @@ _CAP_VORBEHALTE = 1500
 _CAP_NUTZER = 900
 _CAP_HINWEISE = 1600      # Kauf: Rueckruf-/Risikohinweise mit Beleglage
 _CAP_WARTUNG = 2600       # Kauf: Wartung je Bauteil (Taetigkeit, Intervalle, Bedingungen, Marktvorbehalt zusammen)
-_CAP_PLAN = 2000          # Verkauf: Auszug aus dem Verkaufsplan
+_CAP_PLAN = 5600          # Verkauf (Plan-Layout): Obergrenze fuer den sichtbaren Verkaufsplan (der Freitext-Bericht
+                          # wird dort nicht uebergeben); tatsaechlich gilt der noch freie Platz unter der Gesamtgrenze
 _CAP_KEYFINDINGS = 700
 _MIN_BERICHT = 1200       # darunter wird der Bericht nur noch als Abschnittsliste gefuehrt
 
@@ -58,6 +59,23 @@ _NUTZER_PREIS_KEYS = {
     "preis": "Preis laut Inserat/Nutzer, kein Marktpreis",
 }
 _NUTZER_KEYS_SKIP = {"lauf_id", "bild_base64"}
+
+
+def _js_wahr(v: Any) -> bool:
+    """JavaScript-Wahrheitswert: das Frontend entscheidet mit `Boolean(result.verkaufsplan)` ueber das Layout."""
+    if v is None or v is False or v == "":
+        return False
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and (v == 0 or v != v):
+        return False
+    return True
+
+
+def plan_layout(typ: str, e: dict) -> bool:
+    """True, wenn die Ergebnisansicht des VerkaufChecks das PLAN-Layout zeigt (VerkaufsCheckView.tsx: `hatPlan =
+    Boolean(result.verkaufsplan)`). Dort wird der Freitext `bericht` NICHT gerendert, ebenso nicht die Preiskarten,
+    Key Findings und Insight-Begruendungen des Alt-Layouts. Ein Fehlschlag der Recherche zeigt dagegen die
+    Fehlerkarte mit dem `bericht`-Text (kein Plan-Layout)."""
+    return typ == "verkauf" and e.get("research_status") != "research_failed" and _js_wahr(e.get("verkaufsplan"))
 
 
 def _kurz(text: Any, n: int) -> str:
@@ -91,9 +109,15 @@ def _block(zeilen: list[str], cap: int, name: str, nicht: list[str]) -> list[str
 
 # ── Blöcke ───────────────────────────────────────────────────────────────────
 
-def _kopf(typ: str, e: dict) -> list[str]:
+_ALT_PREISFELDER = {"preis_bewertung", "marktpreis_min", "marktpreis_max", "empfohlener_preis",
+                    "schnellverkaufs_preis", "maximal_preis"}
+
+
+def _kopf(typ: str, e: dict, im_plan_layout: bool = False) -> list[str]:
     z = [f"Art der Analyse: {'Kaufcheck' if typ == 'kauf' else 'Verkaufscheck'}"]
     for key, titel in _KURZFASSUNG:
+        if im_plan_layout and key in _ALT_PREISFELDER:
+            continue                      # in der Plan-Ansicht nicht sichtbar (nur die Marktaussage des Plans)
         v = e.get(key)
         if v in (None, "", []) or not _skalar(v):
             continue
@@ -272,36 +296,88 @@ def _hinweise_kauf(e: dict) -> list[str]:
     return z
 
 
-def _plan_verkauf(e: dict) -> list[str]:
+def _eur(v: Any) -> str:
+    try:
+        return f"{int(v):,}".replace(",", ".") + " €"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _plan_verkauf(e: dict) -> list[tuple[str, str]]:
+    """Der in der Ergebnisansicht SICHTBARE Verkaufsplan als ganze Eintraege (Titel, Text), in Prioritaetsreihenfolge.
+    Marktaussage und Fahrzeugvorbehalte stehen in `_vorbehalte`. Eingabewerte (Preisvorstellung, Untergrenze) bleiben
+    Angaben des Nutzers. Ein Eintrag, der nicht mehr passt, wird benannt ausgelassen (`_block_eintraege`)."""
     plan = e.get("verkaufsplan") if isinstance(e.get("verkaufsplan"), dict) else {}
-    z: list[str] = []
+    z: list[tuple[str, str]] = []
+
+    def add(titel: str, text: str) -> None:
+        z.append((titel, text))
+
     fz = plan.get("fahrzeug") if isinstance(plan.get("fahrzeug"), dict) else {}
     for zeile in (fz.get("zeilen") or []):
         if isinstance(zeile, dict) and zeile.get("label"):
-            z.append(f"Fahrzeug – {zeile.get('label')}: {zeile.get('wert')} (Herkunft: {zeile.get('quelle')})")
-    for item in ((plan.get("verhandlung") or {}).get("argumente") or []) if isinstance(plan.get("verhandlung"), dict) else []:
-        if isinstance(item, dict) and item.get("einwand"):
-            z.append(f"Verhandlung – {item['einwand']}: {_kurz(item.get('antwort', ''), 260)}")
-    for d in plan.get("dokumente") or []:
-        if isinstance(d, dict) and d.get("dokument"):
-            z.append(f"Dokument: {d['dokument']}")
+            add(f"Fahrzeug – {zeile['label']}", f"Fahrzeug – {zeile.get('label')}: {zeile.get('wert')} (Herkunft: {zeile.get('quelle')})")
+    st = plan.get("strategie")
+    if isinstance(st, dict) and (st.get("label") or st.get("schritte")):
+        schritte = " ".join(str(x) for x in (st.get("schritte") or []) if isinstance(x, str))
+        angabe = "" if st.get("angegeben") else " (kein Verkaufsziel angegeben, Standardstrategie)"
+        add("Strategie", f"Strategie – {st.get('label')}{angabe}: {_kurz(schritte, 320)}")
+    vh = plan.get("verhandlung") if isinstance(plan.get("verhandlung"), dict) else {}
+    pr = vh.get("preise") if isinstance(vh.get("preise"), dict) else {}
+    if pr.get("preisvorstellung_eur") or pr.get("untergrenze_eur"):
+        teile = []
+        if pr.get("preisvorstellung_eur"):
+            teile.append(f"Preisvorstellung des Nutzers {_eur(pr['preisvorstellung_eur'])}")
+        if pr.get("untergrenze_eur"):
+            teile.append(f"Untergrenze des Nutzers {_eur(pr['untergrenze_eur'])}")
+        if pr.get("spielraum_eur") is not None:
+            teile.append(f"Spielraum {_eur(pr['spielraum_eur'])}")
+        add("Verhandlung – Preise", "Verhandlung – Preise (Angaben des Nutzers, kein Marktpreis): " + "; ".join(teile)
+            + ("." if not pr.get("hinweise") else ". " + " ".join(_kurz(h, 160) for h in pr["hinweise"][:2])))
+    for item in plan.get("vorbereitung") or []:
+        if isinstance(item, dict) and item.get("massnahme"):
+            add(f"Vorbereitung – {item['massnahme']}",
+                f"Vorbereitung ({item.get('kategorie')}) – {item['massnahme']}: {_kurz(item.get('begruendung', ''), 200)}")
+    for k in ("wertminderer", "werttreiber"):
+        for item in plan.get(k) or []:
+            if isinstance(item, dict) and item.get("titel"):
+                add(f"{k} – {item['titel']}", f"{k} – {item['titel']}: {_kurz(item.get('text', ''), 200)}")
     ph = plan.get("pruefhinweise")
     if isinstance(ph, dict):
         for k in ("schwachstellen", "rueckrufe"):
             for item in ph.get(k) or []:
                 if isinstance(item, dict) and item.get("titel"):
-                    z.append(f"Prüfhinweis ({k}) – {item['titel']}: {_kurz(item.get('text', ''), 200)}")
+                    add(f"Prüfhinweis – {item['titel']}", f"Prüfhinweis ({k}) – {item['titel']}: {_kurz(item.get('text', ''), 200)}")
         if ph.get("hinweis"):
-            z.append("Prüfhinweis: " + _kurz(ph["hinweis"], 200))
-    for k in ("wertminderer", "werttreiber"):
-        for item in plan.get(k) or []:
-            if isinstance(item, dict) and item.get("titel"):
-                z.append(f"{k} – {item['titel']}: {_kurz(item.get('text', ''), 200)}")
+            add("Prüfhinweis", "Prüfhinweis: " + _kurz(ph["hinweis"], 200))
+    for d in plan.get("dokumente") or []:
+        if isinstance(d, dict) and d.get("dokument"):
+            add(f"Dokument – {d['dokument']}", f"Dokument: {d['dokument']}")
+    for item in vh.get("argumente") or []:
+        if isinstance(item, dict) and item.get("einwand"):
+            add(f"Verhandlung – {item['einwand']}", f"Verhandlung – {item['einwand']}: {_kurz(item.get('antwort', ''), 420)}")
+    ins = plan.get("inserat")
+    if isinstance(ins, dict) and ins.get("kurzbeschreibung"):
+        add("Inseratsentwurf", "Inseratsentwurf des Plans (Kurzbeschreibung): " + _kurz(ins["kurzbeschreibung"], 420))
+    opt = e.get("inserat_optimierung")
+    if isinstance(opt, dict) and (opt.get("titel") or opt.get("beschreibung")):
+        add("Optimierte Inseratsversion",
+            f"Optimierte Inseratsversion (sichtbar, vom Nutzer erzeugt): {_kurz(opt.get('titel', ''), 120)} – {_kurz(opt.get('beschreibung', ''), 500)}")
+    if isinstance(fairness := vh.get("fairness"), str) and fairness:
+        add("Verhandlung – Fairness", "Verhandlung – Fairness: " + _kurz(fairness, 200))
+    pl = plan.get("plattformen")
+    if isinstance(pl, dict) and pl.get("hinweis"):
+        kan = ", ".join(str(k.get("kanal")) for k in (pl.get("kanaele") or []) if isinstance(k, dict) and k.get("kanal"))
+        add("Plattformen", f"Plattformen ({kan}): " + _kurz(pl["hinweis"], 200))
+    ub = plan.get("uebergabe")
+    if isinstance(ub, dict) and ub.get("hinweis"):
+        add("Übergabe", "Übergabe: " + _kurz(ub["hinweis"], 160))
     for item in plan.get("naechste_schritte") or []:
         if isinstance(item, str):
-            z.append("Nächster Schritt: " + _kurz(item, 200))
+            add("Nächster Schritt – " + item[:40], "Nächster Schritt: " + _kurz(item, 200))
         elif isinstance(item, dict) and (item.get("titel") or item.get("text")):
-            z.append("Nächster Schritt: " + _kurz(f"{item.get('titel', '')} {item.get('text', '')}", 220))
+            add("Nächster Schritt – " + str(item.get("titel", ""))[:40],
+                "Nächster Schritt: " + _kurz(f"{item.get('titel', '')} {item.get('text', '')}", 220))
     return z
 
 
@@ -485,10 +561,24 @@ def baue_analyse_kontext(typ: str, ergebnis_json: str | dict, eingabe_json: str 
     e = _laden(ergebnis_json)
     eingabe = _laden(eingabe_json)
     nicht: list[str] = []
-    kopf = _kopf(typ, e)
+    im_plan = plan_layout(typ, e)
+    kopf = _kopf(typ, e, im_plan)
     bericht = e.get("bericht") if isinstance(e.get("bericht"), str) else ""
-    if not bericht.strip() and len(kopf) <= 1 and not eingabe:
+    if im_plan:
+        # Plan-Layout: der Freitext-Bericht wird in der Ergebnisansicht nicht angezeigt und ist NICHT Grundlage.
+        bericht = ""
+    plan_inhalt = im_plan and isinstance(e.get("verkaufsplan"), dict) and bool(e.get("verkaufsplan"))
+    if not bericht.strip() and len(kopf) <= 1 and not eingabe and not plan_inhalt:
         return ""
+    if typ == "verkauf":
+        if im_plan:
+            kopf.append("Grundlage dieser Rückfragen: der sichtbare VERKAUFSPLAN dieses Checks (Ergebnisansicht). Ein "
+                        "Freitext-Bericht des Checks wird dem Nutzer nicht angezeigt und liegt hier nicht vor; nichts "
+                        "daraus ist Grundlage.")
+            if not plan_inhalt:
+                kopf.append("Der Verkaufsplan dieses Checks ist leer oder nicht lesbar: dazu ist keine Aussage möglich.")
+        else:
+            kopf.append("Grundlage dieser Rückfragen: der Freitext-BERICHT dieses Checks (Ergebnisansicht, ohne Verkaufsplan).")
 
     # Bloecke in Prioritaetsreihenfolge. essential = wird nie fuer den Bericht geopfert.
     bloecke: list[tuple[str, str, list[str], bool]] = [("kopf", "KURZFASSUNG DER ANALYSE", kopf, True)]
@@ -506,10 +596,14 @@ def baue_analyse_kontext(typ: str, ergebnis_json: str | dict, eingabe_json: str 
         if h:
             bloecke.append(("hinweise", "RÜCKRUF- UND RISIKOHINWEISE MIT BELEGLAGE", h, False))
     else:
-        p = _block(_plan_verkauf(e), _CAP_PLAN, "Verkaufsplan", nicht)
+        # Plan-Layout: der Plan bekommt den Platz, den die uebrigen Bloecke freilassen (Gesamtgrenze unveraendert),
+        # abzueglich Ueberschrift und Auslassungsliste. Kein Platz fuer einen Bericht noetig (er wird nicht uebergeben).
+        frei = max_zeichen - len("\n\n".join(f"### {t}\n" + "\n".join(zl) for _k, t, zl, _e in bloecke)) - 120 - 760
+        p = (_block_eintraege(_plan_verkauf(e), max(0, min(_CAP_PLAN, frei)), "Verkaufsplan", nicht) if im_plan else [])
         if p:
-            bloecke.append(("plan", "AUSZUG AUS DEM VERKAUFSPLAN (Herkunft je Angabe)", p, False))
-    k = _block(_keyfindings(e), _CAP_KEYFINDINGS, "Kernerkenntnisse", nicht)
+            bloecke.append(("plan", "SICHTBARER VERKAUFSPLAN (Herkunft je Angabe)", p, True))
+    # Kernerkenntnisse sind im Plan-Layout nicht sichtbar (nur im Alt-Layout und im KaufCheck).
+    k = [] if im_plan else _block(_keyfindings(e), _CAP_KEYFINDINGS, "Kernerkenntnisse", nicht)
     if k:
         bloecke.append(("kernerkenntnisse", "KERNERKENNTNISSE", k, False))
 
