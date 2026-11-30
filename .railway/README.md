@@ -1,8 +1,8 @@
 # Railway-Konfiguration (Infrastructure as Code)
 
 `railway.ts` beschreibt nur die hier genannten Ressourcen dieses Repos (benannter `partial`).
-Variablen sind `unmanaged` (IaC liest und schreibt sie nie). Die alte `railway.json` im Repo-Root
-bleibt vorerst erhalten; sie wird von Railway ohne gespeicherten Pfad weiter gelesen.
+Variablen sind `unmanaged` (IaC liest und schreibt sie nie). Die alte `railway.json` wurde am 2026-11-30 entfernt
+(alle ihre Werte stehen als Dienst-Einstellungen bzw. Plattform-Standard; siehe unten).
 
 ## Plan / Apply reproduzieren (angewandt am 2026-11-30)
 
@@ -34,8 +34,8 @@ SDK `railway@3.20.1` NICHT im Repo installieren, sondern in einem eigenen Arbeit
   Plattform-Standard ("On Failure, max. 10 restarts") verwaltet; das Dashboard zeigt bei allen drei Diensten On Failure / 10.
   Ein ausdrueckliches Speichern des unveraenderten Wertes ist im Dashboard nicht moeglich (keine Aenderung wird vorgemerkt).
   Eine IaC-Eigenschaft wird hier nicht als funktionierend behauptet.
-- Die alte `railway.json` im Root bleibt erhalten und gibt weiterhin Builder, Healthcheck, Restart usw. beim Deploy vor;
-  sie darf erst geloescht werden, wenn die Dienst-Einstellungen unabhaengig davon geprueft sind.
-- CLI-Warnung "until 2026-12-01" bleibt, solange die `railway.json` existiert. Dokumentation und Dashboard nennen
-  2027-01-01 als Stichtag; die CLI-Angabe weicht davon ab (nicht aufgeloest).
+- `railway.json` ist entfernt. Builder, Dockerfile-Pfad, Healthcheck, Timeout, Draining (90 s) und Replicas sind als
+  Dienst-Einstellungen gespeichert (per IaC angewendet); die Restart-Policy folgt dem Plattform-Standard (On Failure, max. 10).
+  Rueckfall im Unterstuetzungszeitraum (bis 2027-01-01 laut Doku/Dashboard): `git show 2b7c9b1:railway.json > railway.json`,
+  neuer Commit. Kein Force-Push.
 - Rollback und Ist-Werte vor der Migration: `IST_ZUSTAND_VOR_MIGRATION.md`.
