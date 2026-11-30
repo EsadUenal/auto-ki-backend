@@ -29,9 +29,13 @@ SDK `railway@3.20.1` NICHT im Repo installieren, sondern in einem eigenen Arbeit
 
 ## Bekannte Grenzen
 
-- Nach dem Apply zeigt `config plan` fuer die Restart-Policy weiter `null -> ON_FAILURE / 10`. Wirksam ist der Wert
-  laut Deployment-Manifest (kommt aus `railway.json`). Die alte `railway.json` deshalb NICHT loeschen, bis geklaert ist,
-  ob IaC die Policy dauerhaft speichert.
-- CLI-Warnung "Config as Code deprecated / until 2026-12-01" bleibt, solange die `railway.json` existiert.
-  Dokumentation nennt 2027-01-01; der tatsaechliche Stichtag ist ungeklaert.
+- Restart-Policy (On Failure, max. 10) steht NICHT in der IaC-Datei. Die Railway-Dokumentation fuehrt dafuer kein IaC-Feld;
+  das SDK-Typfeld wurde zwar uebertragen, aber nicht gespeichert. Sie wird ueber die Dienst-Einstellungen bzw. den
+  Plattform-Standard ("On Failure, max. 10 restarts") verwaltet; das Dashboard zeigt bei allen drei Diensten On Failure / 10.
+  Ein ausdrueckliches Speichern des unveraenderten Wertes ist im Dashboard nicht moeglich (keine Aenderung wird vorgemerkt).
+  Eine IaC-Eigenschaft wird hier nicht als funktionierend behauptet.
+- Die alte `railway.json` im Root bleibt erhalten und gibt weiterhin Builder, Healthcheck, Restart usw. beim Deploy vor;
+  sie darf erst geloescht werden, wenn die Dienst-Einstellungen unabhaengig davon geprueft sind.
+- CLI-Warnung "until 2026-12-01" bleibt, solange die `railway.json` existiert. Dokumentation und Dashboard nennen
+  2027-01-01 als Stichtag; die CLI-Angabe weicht davon ab (nicht aufgeloest).
 - Rollback und Ist-Werte vor der Migration: `IST_ZUSTAND_VOR_MIGRATION.md`.

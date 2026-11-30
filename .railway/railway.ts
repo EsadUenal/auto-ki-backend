@@ -12,7 +12,7 @@ export default defineRailway(() => {
     healthcheck: "/health",
     healthcheckTimeout: 300,
     replicas: { "europe-west4-drams3a": 1 },
-    deploy: { drainingSeconds: 90, restartPolicyType: "ON_FAILURE", restartPolicyMaxRetries: 10 },
+    deploy: { drainingSeconds: 90 },
     domains: ["api.getenfal.de"],
     volumeMounts: { "/data": data },
   });
