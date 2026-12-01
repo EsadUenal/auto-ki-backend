@@ -36,7 +36,8 @@ import app.verkaufscheck as vc
 import app.routers.kaufcheck as r_kauf
 import app.routers.verkaufscheck as r_verk
 from app.database import get_conn, ensure_tables
-from app.check_gate import refund_check_credit
+from app.check_gate import refund_check_credit  # noqa: F401
+from app import check_lauf
 from app.models import KaufCheckRequest, VerkaufsCheckRequest
 
 _FEHLER: list[str] = []
@@ -99,12 +100,19 @@ REQ_V = VerkaufsCheckRequest(marke="Opel", modell="Insignia", baujahr=2018,
 
 
 class _Aufrufzaehler:
+    """Zaehlt die Erstattungsaufrufe der Router.
+
+    Seit HIST-2A erstatten die Router ueber `app.check_lauf.erstatte` (Lauf ->
+    `erstattet`, Kontingent genau einmal zurueck) statt direkt ueber
+    `refund_check_credit`. Gezaehlt wird deshalb diese Stelle; die eigentliche
+    Erstattung laeuft unveraendert durch (Credit-Pruefungen E5/F5/H3/I).
+    """
     def __init__(self):
         self.n = 0
 
-    def __call__(self, zugriff_obj):
+    def __call__(self, zugriff_obj, grund="fehler"):
         self.n += 1
-        refund_check_credit(zugriff_obj)
+        check_lauf.erstatte(zugriff_obj, grund)
 
 
 def _dauerhaft_504(*args, **kwargs):
@@ -167,7 +175,7 @@ check("V1 Testnutzer hat 10 Credits", credits() == 10)
 print("\n=== E) KaufCheck-Router: dauerhafter 504 ===")
 
 zaehler_k = _Aufrufzaehler()
-r_kauf.refund_check_credit = zaehler_k
+r_kauf.erstatte_lauf = zaehler_k
 orig = _umgebung(kc)
 vorher = credits()
 exc_k = None
@@ -187,7 +195,7 @@ check("E2 HTTP 503 statt generischem 500",
 check("E3 bestehende Provider-Fehlermeldung",
       isinstance(exc_k, HTTPException)
       and exc_k.detail.get("fehler", {}).get("code") == "ki_ueberlastet")
-check("E4 refund_check_credit genau EINMAL aufgerufen", zaehler_k.n == 1)
+check("E4 Erstattung genau EINMAL aufgerufen", zaehler_k.n == 1)
 check(f"E5 Credit exakt zurueckerstattet ({vorher})", credits() == vorher)
 
 
@@ -195,7 +203,7 @@ check(f"E5 Credit exakt zurueckerstattet ({vorher})", credits() == vorher)
 print("\n=== F) VerkaufsCheck-Router: dauerhafter 504 ===")
 
 zaehler_v = _Aufrufzaehler()
-r_verk.refund_check_credit = zaehler_v
+r_verk.erstatte_lauf = zaehler_v
 orig = _umgebung(vc)
 vorher = credits()
 exc_v = None
@@ -215,7 +223,7 @@ check("F2 HTTP 503 statt generischem 500",
 check("F3 bestehende Provider-Fehlermeldung",
       isinstance(exc_v, HTTPException)
       and exc_v.detail.get("fehler", {}).get("code") == "ki_ueberlastet")
-check("F4 refund_check_credit genau EINMAL aufgerufen", zaehler_v.n == 1)
+check("F4 Erstattung genau EINMAL aufgerufen", zaehler_v.n == 1)
 check(f"F5 Credit exakt zurueckerstattet ({vorher})", credits() == vorher)
 
 
@@ -229,7 +237,7 @@ check("G3 Gesamtstand unveraendert (10) — jeder Abzug wurde genau einmal ersta
 
 # Erfolgreicher Lauf darf NICHT erstatten.
 zaehler_ok = _Aufrufzaehler()
-r_verk.refund_check_credit = zaehler_ok
+r_verk.erstatte_lauf = zaehler_ok
 
 
 async def _gemini_ok(system_prompt, user_msg):
@@ -260,7 +268,7 @@ async def _gemini_500(system_prompt, user_msg):
 
 
 zaehler_500 = _Aufrufzaehler()
-r_verk.refund_check_credit = zaehler_500
+r_verk.erstatte_lauf = zaehler_500
 orig = _umgebung(vc)
 vc.call_gemini_json = _gemini_500
 vor_500 = credits()
@@ -290,7 +298,7 @@ for label, provider_exc in provider_faelle:
         raise _exc
 
     zaehler = _Aufrufzaehler()
-    r_kauf.refund_check_credit = zaehler
+    r_kauf.erstatte_lauf = zaehler
     orig = _umgebung(kc)
     kc.call_gemini_json = _failure
     vorher = credits()

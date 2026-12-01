@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Any
+import json
 
 from app.config import NACHRICHT_MAX_ZEICHEN
 from app.autofinder_norm import KAROSSERIE_KLASSEN, GETRIEBE_KLASSEN
@@ -89,7 +90,37 @@ class ChatResponse(BaseModel):
 
 # ---------- Kauf-Check ----------
 
-class KaufCheckRequest(BaseModel):
+# ---------- HIST-2A: Laufkennung + Anzeigeformular (KaufCheck/VerkaufsCheck) ----------
+
+_LAUF_ID_MUSTER = r"^[0-9a-f]{32}$"
+
+
+class LaufFelder(BaseModel):
+    """Gemeinsame, optionale Felder der beiden Check-Laeufe (HIST-2A).
+
+    `lauf_id`: vom Client VOR dem Lauf erzeugte Kennung (32 Hex-Zeichen). Der
+    Server legt den Lauf darunter an, bevor kostenpflichtig gearbeitet wird; ein
+    Client kennt sie also auch dann, wenn die Antwort verloren geht.
+    `formular`: die Anzeigeform der Eingabe, wie sie bisher als `checks.eingabe`
+    gespeichert wurde. Nur wenn sie mitkommt, speichert der Server den Check
+    selbst (neuer Client). Alte Clients senden beides nicht: Vertrag wie bisher.
+    Beide Felder gehen NIE an Analyse oder Sprachmodell (Router entfernt sie).
+    """
+    lauf_id: str | None = Field(default=None, pattern=_LAUF_ID_MUSTER)
+    formular: dict | None = None
+
+    @field_validator("formular")
+    @classmethod
+    def _formular_groesse(cls, v: dict | None) -> dict | None:
+        if v is None:
+            return v
+        from app.config import CHECK_EINGABE_MAX_ZEICHEN
+        if len(json.dumps(v, ensure_ascii=False)) > CHECK_EINGABE_MAX_ZEICHEN:
+            raise ValueError("formular ist zu groß")
+        return v
+
+
+class KaufCheckRequest(LaufFelder):
     antrieb: str | None = Field(default=None, max_length=40)
     powertrain: str | None = Field(default=None, max_length=40)
     tuning: str | None = Field(default=None, max_length=500)
@@ -1211,11 +1242,15 @@ class KaufCheckResponse(BaseModel):
     # Lauf wirklich stattgefunden hat. Das Frontend reicht ihn beim Speichern an
     # POST /checks zurueck; nur damit gilt ein gespeicherter Check als echt.
     lauf_id: str | None = None
+    # HIST-2A: ID des serverseitig gespeicherten Checks (None = nicht gespeichert)
+    # und der Speicherzustand: "gespeichert" | "ausstehend" | "fehlgeschlagen".
+    check_id: int | None = None
+    speicher_status: str | None = None
 
 
 # ---------- Verkaufs-Check ----------
 
-class VerkaufsCheckRequest(BaseModel):
+class VerkaufsCheckRequest(LaufFelder):
     marke: str | None = Field(default=None, max_length=100)
     modell: str | None = Field(default=None, max_length=100)
     baujahr: int | None = None
@@ -1398,6 +1433,10 @@ class VerkaufsCheckResponse(BaseModel):
     # Lauf wirklich stattgefunden hat. Das Frontend reicht ihn beim Speichern an
     # POST /checks zurueck; nur damit gilt ein gespeicherter Check als echt.
     lauf_id: str | None = None
+    # HIST-2A: ID des serverseitig gespeicherten Checks (None = nicht gespeichert)
+    # und der Speicherzustand: "gespeichert" | "ausstehend" | "fehlgeschlagen".
+    check_id: int | None = None
+    speicher_status: str | None = None
     # P1 #1: Verlässlichkeit der Fahrzeug-Zuordnung (analog KaufCheckResponse).
     #   "hoch"    — exakter Modell-/Motor-/Generationstreffer oder Substring mit
     #               ausschließlich bekannten Aufbauwörtern ("3er Touring"). Voller

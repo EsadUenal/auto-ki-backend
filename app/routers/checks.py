@@ -10,9 +10,11 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from app.check_lauf import einloese as einloese_lauf_nachweis
+from app.check_lauf import (abgleich as lauf_abgleich, gesperrt_fehler, lauf_status,
+                             markiere_geloescht, persistenz_gesichert, speichere_aus_lauf)
 from app.config import (CARAPI_PERSISTENZ_ERLAUBT, CHECK_EINGABE_MAX_ZEICHEN,
                         CHECK_ERGEBNIS_MAX_ZEICHEN, CHECK_TITEL_MAX)
 from app.verkaufsplan import entferne_provider_werte
@@ -85,12 +87,13 @@ class SaveCheckBody(BaseModel):
     titel:   str = Field(max_length=CHECK_TITEL_MAX)
     eingabe: dict   # Formulardaten
     ergebnis: dict  # Ergebnisdaten
-    # Security Block 2 (P1-4): Nachweis aus der Antwort des Check-Laufs. Alles
-    # andere in diesem Body ist Client-Angabe und belegt gar nichts — nur diese
-    # ID wird serverseitig gegen `check_lauf` geprueft und genau einmal
-    # eingeloest. Fehlt sie oder passt sie nicht, wird der Check trotzdem
-    # gespeichert (Verlauf bleibt), aber ohne Herkunftsnachweis.
-    lauf_id: str | None = None
+    # Security Block 2 (P1-4) / HIST-2A: Kennung des Check-Laufs.
+    #  * fehlt sie: bisheriger Vertrag (Legacy) — der Check wird OHNE Herkunfts-
+    #    nachweis gespeichert (Verlauf bleibt, Folgewerkzeuge gesperrt).
+    #  * ist sie gesetzt: idempotentes Speichern zu genau diesem Lauf
+    #    (app/check_lauf.speichere_aus_lauf). Unbekannt/fremd/falscher Typ wird
+    #    ABGEWIESEN — kein stiller Rueckfall auf das Speichern ohne Nachweis.
+    lauf_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -98,6 +101,9 @@ class SaveCheckBody(BaseModel):
 @router.get("")
 def list_checks(user_id: int = Depends(get_current_user_id)):
     """Alle Checks des eingeloggten Nutzers, neueste zuerst."""
+    # HIST-2A: unterbrochene Laeufe dieses Kontos abgleichen (gesicherte Ergebnisse
+    # als Check anlegen, ueberfaellige Laeufe genau einmal erstatten). Wirft nie.
+    lauf_abgleich(user_id)
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT id, typ, titel, created_at FROM checks WHERE user_id = ? ORDER BY created_at DESC",
@@ -114,22 +120,28 @@ def save_check(body: SaveCheckBody, user_id: int = Depends(get_current_user_id))
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"fehler": {"code": "invalid_typ", "nachricht": "typ muss 'kauf' oder 'verkauf' sein."}},
         )
-    # Nachweis VOR dem Schreiben einloesen: nur ein serverseitig ausgestellter,
-    # noch unverbrauchter Lauf desselben Nutzers und Typs zaehlt.
-    nachweis = einloese_lauf_nachweis(body.lauf_id, user_id, body.typ)
+    # Groessengrenzen VOR jedem Schreibvorgang und vor dem Einloesen eines Nachweises
+    # (frueher wurde der Nachweis schon vor dieser Pruefung verbraucht).
+    _groesse_pruefen(body.eingabe, CHECK_EINGABE_MAX_ZEICHEN, "Die Eingabe")
+    _groesse_pruefen(body.ergebnis, CHECK_ERGEBNIS_MAX_ZEICHEN, "Das Ergebnis")
+    if body.lauf_id:
+        if not persistenz_gesichert():
+            raise gesperrt_fehler()
+        row, neu = speichere_aus_lauf(user_id, body.typ, body.lauf_id, body.titel.strip(),
+                                      body.eingabe, body.ergebnis)
+        return JSONResponse(status_code=201 if neu else 200, content=_serialize(row))
+    # Legacy-Vertrag ohne Laufkennung: Verlaufseintrag ohne Herkunftsnachweis.
     # VerkaufsCheck RC1: Die CarAPI-Terms erlauben es, Antworten hoechstens 24 h
     # zwischenzuspeichern. Ohne ausdrueckliche Persistenzfreigabe wird der
     # provider-gestuetzte Marktblock deshalb VOR dem Schreiben entfernt; der
     # uebrige Verkaufsfahrplan bleibt vollstaendig erhalten.
     if body.typ == "verkauf" and not CARAPI_PERSISTENZ_ERLAUBT:
         body.ergebnis = entferne_provider_werte(body.ergebnis)
-    _groesse_pruefen(body.eingabe, CHECK_EINGABE_MAX_ZEICHEN, "Die Eingabe")
-    _groesse_pruefen(body.ergebnis, CHECK_ERGEBNIS_MAX_ZEICHEN, "Das Ergebnis")
     with get_conn() as conn:
         cursor = conn.execute(
-            "INSERT INTO checks (user_id, typ, titel, eingabe, ergebnis, lauf_id) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO checks (user_id, typ, titel, eingabe, ergebnis, lauf_id) VALUES (?, ?, ?, ?, ?, NULL)",
             (user_id, body.typ, body.titel.strip(), json.dumps(body.eingabe),
-             json.dumps(body.ergebnis), nachweis),
+             json.dumps(body.ergebnis)),
         )
         conn.commit()
         check_id: int = cursor.lastrowid  # type: ignore[assignment]
@@ -138,6 +150,16 @@ def save_check(body: SaveCheckBody, user_id: int = Depends(get_current_user_id))
             (check_id,),
         ).fetchone()
     return _serialize(dict(row))
+
+
+@router.get("/lauf/{lauf_id}")
+def get_lauf_status(lauf_id: str, user_id: int = Depends(get_current_user_id)):
+    """HIST-2A: Zustand eines eigenen Check-Laufs (z. B. nach verlorener Antwort).
+
+    Liefert status (laufend | ergebnis | abgeschlossen | erstattet | legacy_offen)
+    und, falls vorhanden, die check_id. Fremde/unbekannte Kennungen -> 404.
+    """
+    return lauf_status(user_id, lauf_id)
 
 
 @router.get("/{check_id}")
@@ -153,6 +175,9 @@ def delete_check(check_id: int, user_id: int = Depends(get_current_user_id)):
     """Check löschen."""
     with get_conn() as conn:
         _get_own_check(conn, check_id, user_id)
+        # HIST-2A: Lauf in derselben Transaktion als bewusst geloescht markieren, damit
+        # weder eine verspaetete Speicherung noch der Abgleich den Check wiederherstellt.
+        markiere_geloescht(conn, check_id)
         conn.execute("DELETE FROM checks WHERE id = ?", (check_id,))
         conn.commit()
 

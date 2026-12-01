@@ -74,7 +74,14 @@ CREATE TABLE IF NOT EXISTS check_lauf (
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     typ          TEXT    NOT NULL CHECK(typ IN ('kauf','verkauf')),
     erstellt_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
-    eingeloest_at DATETIME
+    eingeloest_at DATETIME,
+    -- HIST-2A (siehe app/check_lauf.py): Zustand des bezahlten Laufs.
+    status       TEXT,      -- laufend | ergebnis | abgeschlossen | erstattet | legacy_offen
+    quelle       TEXT,      -- Kontingent-Topf der Entnahme (fuer genau eine Erstattung)
+    formular     TEXT,      -- Anzeigeform der Eingabe (JSON), nur neue Clients
+    ergebnis     TEXT,      -- Analyseergebnis (JSON), sobald vorhanden
+    grund        TEXT,      -- Abschluss-/Erstattungsgrund
+    beendet_at   DATETIME
 );
 CREATE INDEX IF NOT EXISTS idx_check_lauf_user ON check_lauf(user_id);
 
@@ -425,6 +432,66 @@ _MOTORVARIANTE_NEUE_SPALTEN = {
 }
 
 
+# ── HIST-2A: Persistenz bezahlter Check-Laeufe ───────────────────────────────
+#
+# Neue Spalten an `check_lauf` (additiv) und ein Unique-Index auf
+# `checks.lauf_id`. Der Index ist die DB-seitige Garantie "ein Lauf -> hoechstens
+# ein Check". Gibt es im Bestand bereits doppelte `lauf_id`, wird NICHTS geloescht
+# oder veraendert und der Index NICHT angelegt; `app.check_lauf.persistenz_gesichert`
+# meldet dann False und der neue Speicherpfad bleibt gesperrt (kein stilles
+# Ueberspringen mit anschliessender Idempotenz-Behauptung).
+LAUF_SPALTEN_HIST2A = {
+    "status": "TEXT", "quelle": "TEXT", "formular": "TEXT",
+    "ergebnis": "TEXT", "grund": "TEXT", "beendet_at": "DATETIME",
+}
+UX_CHECKS_LAUF = "ux_checks_lauf_id"
+
+
+def _migriere_lauf_persistenz(conn: sqlite3.Connection) -> None:
+    def _tabelle(name: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone() is not None
+
+    if _tabelle("check_lauf"):
+        spalten = {r[1] for r in conn.execute("PRAGMA table_info(check_lauf)").fetchall()}
+        for name, typ in LAUF_SPALTEN_HIST2A.items():
+            if name not in spalten:
+                conn.execute(f"ALTER TABLE check_lauf ADD COLUMN {name} {typ}")
+        # Bestandszeilen bekommen einen Zustand, der ihrem alten Vertrag entspricht.
+        conn.execute("UPDATE check_lauf SET status='abgeschlossen' "
+                     "WHERE status IS NULL AND eingeloest_at IS NOT NULL")
+        conn.execute("UPDATE check_lauf SET status='legacy_offen' WHERE status IS NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_check_lauf_status "
+                     "ON check_lauf(status, erstellt_at)")
+
+    if _tabelle("checks"):
+        spalten = {r[1] for r in conn.execute("PRAGMA table_info(checks)").fetchall()}
+        if "lauf_id" not in spalten:
+            return
+        vorhanden = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (UX_CHECKS_LAUF,)
+        ).fetchone() is not None
+        if vorhanden:
+            return
+        doppelt = conn.execute(
+            "SELECT lauf_id, COUNT(*) FROM checks WHERE lauf_id IS NOT NULL "
+            "GROUP BY lauf_id HAVING COUNT(*) > 1"
+        ).fetchall()
+        if doppelt:
+            log.critical(
+                "HIST-2A: %d lauf_id-Wert(e) sind in `checks` mehrfach vergeben. Unique-Index "
+                "%s NICHT angelegt, Bestandsdaten unveraendert. Der neue Check-Speicherpfad "
+                "bleibt gesperrt, bis die Duplikate geklaert sind.",
+                len(doppelt), UX_CHECKS_LAUF,
+            )
+            return
+        conn.execute(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {UX_CHECKS_LAUF} "
+            "ON checks(lauf_id) WHERE lauf_id IS NOT NULL"
+        )
+
+
 def _migrate_schema(conn: sqlite3.Connection) -> None:
     """Fügt neue Spalten zur users-Tabelle hinzu (idempotent, sicher mehrfach ausführbar)."""
     existing = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -454,6 +521,8 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         checks_spalten = {r[1] for r in conn.execute("PRAGMA table_info(checks)").fetchall()}
         if "lauf_id" not in checks_spalten:
             conn.execute("ALTER TABLE checks ADD COLUMN lauf_id TEXT")
+    # HIST-2A: Laufzustand + Eindeutigkeit von checks.lauf_id (siehe unten).
+    _migriere_lauf_persistenz(conn)
     # Security Block 3 (P2-3): Token-Version. Jede Erhoehung entwertet alle
     # ausgestellten JWTs dieses Kontos sofort (Logout, Passwortwechsel, Loeschung).
     if "auth_version" not in existing:

@@ -187,6 +187,13 @@ def on_startup() -> None:
     # Wirft RuntimeError -> uvicorn bricht mit "Application startup failed" ab.
     validiere_produktion()
     ensure_tables()
+    # HIST-2A: Laeufe abgleichen (ueberfaellig `laufend` -> genau einmal erstatten,
+    # gesicherte Ergebnisse als Check anlegen). Nur nach Alter, nie pauschal beim
+    # Start: waehrend eines Rolling-Deploys schliesst die alte Instanz noch ab.
+    from app.check_lauf import abgleich as _lauf_abgleich, persistenz_gesichert as _lauf_gesichert
+    _lauf_abgleich()
+    if not _lauf_gesichert():
+        log.critical("HIST-2A: Unique-Index auf checks.lauf_id fehlt — bezahlte Checks sind gesperrt.")
     if _chroma_bootstrap_noetig():
         # Frisches Volume: Aufbau im Hintergrund (Minuten), die App ist sofort
         # bereit. Bis zum Ende bleibt die Vektorsuche gesperrt (llm.CHROMA_AUFBAU).

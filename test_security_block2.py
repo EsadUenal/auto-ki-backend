@@ -159,11 +159,19 @@ INSERAT_AUFRUFE.clear()
 o = A.post(f"/api/v1/checks/{kopie_id}/inserat-optimierung", json=BODY_V)
 check("P1-4 D: kopierte Ergebnisdaten reichen nicht", o.status_code == 403 and not INSERAT_AUFRUFE)
 
-# D2) derselbe Nachweis ein zweites Mal -> nicht erneut einloesbar
+# D2) derselbe Nachweis ein zweites Mal -> KEIN zweiter Check (HIST-2A: idempotent).
+# Frueher entstand ein zweiter Datensatz ohne Nachweis; jetzt liefert der Server den
+# vorhandenen Check unveraendert zurueck. Ein Lauf traegt weiterhin hoechstens EINEN Check.
 r3 = A.post("/api/v1/checks", json={"typ": "verkauf", "titel": "zweitnutzung", "eingabe": BODY_V,
-                                    "ergebnis": r.json(), "lauf_id": lauf_id})
-o = A.post(f"/api/v1/checks/{r3.json()['id']}/inserat-optimierung", json=BODY_V)
-check("P1-4 D: ein Nachweis laesst sich nur EINMAL einloesen", o.status_code == 403)
+                                    "ergebnis": {"bericht": "manipuliert"}, "lauf_id": lauf_id})
+with db.get_conn() as conn:
+    anzahl_lauf = conn.execute("SELECT COUNT(*) FROM checks WHERE lauf_id=?", (lauf_id,)).fetchone()[0]
+    zweit = conn.execute("SELECT COUNT(*) FROM checks WHERE titel='zweitnutzung'").fetchone()[0]
+check("P1-4 D: ein Nachweis traegt genau EINEN Check (Wiederholung liefert denselben)",
+      r3.status_code == 200 and r3.json().get("id") == echt_id and anzahl_lauf == 1 and zweit == 0,
+      f"HTTP {r3.status_code} id={r3.json().get('id')} anzahl={anzahl_lauf} zweit={zweit}")
+check("P1-4 D: Wiederholung mit abweichendem Inhalt ueberschreibt nichts",
+      r3.json().get("titel") == "echt" and r3.json().get("ergebnis", {}).get("bericht") != "manipuliert")
 
 # E) Manipulierte Felder erzeugen keine Berechtigung
 INSERAT_AUFRUFE.clear()
@@ -172,9 +180,13 @@ manipuliert = {"typ": "verkauf", "titel": "manipuliert", "eingabe": {},
                "kind": "verkauf", "paid": True, "verified": True, "source": "server",
                "lauf_id": "f" * 32}
 m = A.post("/api/v1/checks", json=manipuliert)
-o = A.post(f"/api/v1/checks/{m.json()['id']}/inserat-optimierung", json=BODY_V)
-check("P1-4 E: erfundene Felder + erfundene lauf_id -> blockiert",
-      o.status_code == 403 and not INSERAT_AUFRUFE, f"HTTP {o.status_code}")
+with db.get_conn() as conn:
+    gespeichert = conn.execute("SELECT COUNT(*) FROM checks WHERE titel='manipuliert'").fetchone()[0]
+# HIST-2A: eine angegebene, aber unbekannte Laufkennung wird ABGEWIESEN (kein stiller
+# Rueckfall auf "ohne Nachweis speichern").
+check("P1-4 E: erfundene Felder + erfundene lauf_id -> abgewiesen, nichts gespeichert",
+      m.status_code == 404 and code(m) == "lauf_unbekannt" and gespeichert == 0 and not INSERAT_AUFRUFE,
+      f"HTTP {m.status_code} {code(m)} gespeichert={gespeichert}")
 
 # B) Fremder echter VerkaufsCheck
 B = client()
@@ -191,8 +203,11 @@ rb = B.post("/api/v1/verkaufscheck", json=BODY_V, headers=H)
 fremder_nachweis = rb.json()["lauf_id"]
 sa = A.post("/api/v1/checks", json={"typ": "verkauf", "titel": "fremd", "eingabe": {},
                                     "ergebnis": {}, "lauf_id": fremder_nachweis})
-o = A.post(f"/api/v1/checks/{sa.json()['id']}/inserat-optimierung", json=BODY_V)
-check("P1-4 B: fremder Lauf-Nachweis ist fuer das eigene Konto wertlos", o.status_code == 403)
+with db.get_conn() as conn:
+    fremd = conn.execute("SELECT COUNT(*) FROM checks WHERE titel='fremd'").fetchone()[0]
+check("P1-4 B: fremder Lauf-Nachweis -> abgewiesen, fuer das eigene Konto wertlos",
+      sa.status_code == 404 and code(sa) == "lauf_unbekannt" and fremd == 0,
+      f"HTTP {sa.status_code} {code(sa)} gespeichert={fremd}")
 
 # Typbindung: ein KaufCheck-Nachweis schaltet keinen VerkaufsCheck frei
 setze(uid_a, "kaufchecks_verbleibend", 1)
@@ -201,8 +216,11 @@ kauf_nachweis = rk.json().get("lauf_id")
 check("P1-4: KaufCheck stellt ebenfalls einen Nachweis aus", bool(kauf_nachweis))
 sk = A.post("/api/v1/checks", json={"typ": "verkauf", "titel": "typtausch", "eingabe": {},
                                     "ergebnis": {}, "lauf_id": kauf_nachweis})
-o = A.post(f"/api/v1/checks/{sk.json()['id']}/inserat-optimierung", json=BODY_V)
-check("P1-4: KaufCheck-Nachweis schaltet keine VerkaufsCheck-Optimierung frei", o.status_code == 403)
+with db.get_conn() as conn:
+    tausch = conn.execute("SELECT COUNT(*) FROM checks WHERE titel='typtausch'").fetchone()[0]
+check("P1-4: KaufCheck-Nachweis wird fuer einen VerkaufsCheck abgewiesen",
+      sk.status_code == 409 and code(sk) == "lauf_typ_falsch" and tausch == 0,
+      f"HTTP {sk.status_code} {code(sk)} gespeichert={tausch}")
 
 # F) Bestandschecks: Anzeigen/Loeschen/Rueckfragen bleiben heil
 with db.get_conn() as conn:
@@ -293,15 +311,19 @@ r_verk.run_verkaufscheck = wirf(asyncio.TimeoutError())
 r = C.post("/api/v1/verkaufscheck", json=BODY_V, headers=H)
 check("P1-6 5b: Timeout -> Credit erstattet", stand(uid_c) == 1, f"Credits={stand(uid_c)}")
 
-# 5c) Fehler beim Ausstellen des Nachweises kostet den bezahlten Check nicht
+# 5c) Scheitert das Sichern des Ergebnisses, bricht der bezahlte Check nicht ab.
+# HIST-2A: Der Lauf entsteht atomar mit der Entnahme (kein nachgelagertes Ausstellen
+# mehr); scheitert der Abschluss-Commit komplett, bleibt die Laufkennung erhalten und
+# die Antwort sagt ehrlich "fehlgeschlagen" statt eine Speicherung vorzutaeuschen.
 r_verk.run_verkaufscheck = lauf_verkauf
-orig_erzeuge = r_verk.erzeuge_lauf_nachweis
-r_verk.erzeuge_lauf_nachweis = lambda *a, **k: None
+orig_abschluss = r_verk.schliesse_ab
+r_verk.schliesse_ab = lambda *a, **k: (None, "fehlgeschlagen")
 r = C.post("/api/v1/verkaufscheck", json=BODY_V, headers=H)
-check("P1-6 5c: fehlender Nachweis bricht den bezahlten Check nicht ab",
-      r.status_code == 200 and r.json().get("lauf_id") is None and stand(uid_c) == 0,
-      f"HTTP {r.status_code}, Credits={stand(uid_c)}")
-r_verk.erzeuge_lauf_nachweis = orig_erzeuge
+check("P1-6 5c: gescheiterte Sicherung bricht den bezahlten Check nicht ab",
+      r.status_code == 200 and bool(r.json().get("lauf_id")) and r.json().get("check_id") is None
+      and r.json().get("speicher_status") == "fehlgeschlagen" and stand(uid_c) == 0,
+      f"HTTP {r.status_code}, Credits={stand(uid_c)}, {r.json().get('speicher_status')}")
+r_verk.schliesse_ab = orig_abschluss
 
 # 6) erfolgreicher Check verbraucht
 setze(uid_c, "verkaufschecks_verbleibend", 1)

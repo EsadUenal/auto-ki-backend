@@ -213,6 +213,11 @@ EMAIL_MAX_ZEICHEN = 254
 CHECK_TITEL_MAX = 200
 CHECK_EINGABE_MAX_ZEICHEN = int(os.environ.get("AUTO_KI_CHECK_EINGABE_MAX", "100000"))
 CHECK_ERGEBNIS_MAX_ZEICHEN = int(os.environ.get("AUTO_KI_CHECK_ERGEBNIS_MAX", "400000"))
+# HIST-2A: Ab diesem Alter gilt ein Lauf im Zustand `laufend` als unterbrochen
+# (Prozessabsturz, DB-Ausfall am Laufende). Er wird dann genau einmal erstattet.
+# Muss deutlich ueber der laengsten realen Laufdauer liegen, sonst wuerde ein
+# noch laufender Check erstattet (sein spaeterer Abschluss scheitert dann sauber).
+LAUF_ABBRUCH_MINUTEN = int(os.environ.get("AUTO_KI_LAUF_ABBRUCH_MINUTEN", "30"))
 NACHRICHT_MAX_ZEICHEN = int(os.environ.get("AUTO_KI_NACHRICHT_MAX", "20000"))
 CONVERSATION_TITEL_MAX = 200
 

@@ -77,6 +77,9 @@ class CheckZugriff:
     # Mehrere Fehlerpfade (Provider-Ausfall + uebergreifendes except) duerfen
     # zusammen kein zweites Kontingent erzeugen.
     erstattet: bool = False
+    # HIST-2A: Kennung des Laufs, der IN DERSELBEN Transaktion wie die Entnahme
+    # angelegt wurde (siehe app/check_lauf.py). None bei Aufrufern ohne Lauf.
+    lauf_id: str | None = None
 
 
 def _nachricht(typ: str) -> str:
@@ -87,8 +90,25 @@ def _nachricht(typ: str) -> str:
     )
 
 
-def _entnehme(user_id: int, typ: str) -> CheckZugriff:
-    """Prüft und entnimmt EIN Kontingent. Wirft 401/402, wenn nichts verfügbar."""
+def _lauf_anlegen(conn, lauf: dict, user_id: int, typ: str, quelle: str) -> None:
+    """HIST-2A: Lauf im Zustand `laufend` anlegen — im SELBEN Commit wie die Entnahme.
+
+    Damit gilt: kein bezahlter Lauf ohne wiederfindbare Kennung, keine Kennung
+    ohne Entnahme. Ein Konflikt auf `lauf_id` (Primaerschluessel) wirft und rollt
+    die Entnahme mit zurueck.
+    """
+    conn.execute(
+        "INSERT INTO check_lauf (lauf_id, user_id, typ, status, quelle, formular) "
+        "VALUES (?,?,?,?,?,?)",
+        (lauf["lauf_id"], user_id, typ, "laufend", quelle, lauf.get("formular")),
+    )
+
+
+def _entnehme(user_id: int, typ: str, lauf: dict | None = None) -> CheckZugriff:
+    """Prüft und entnimmt EIN Kontingent. Wirft 401/402, wenn nichts verfügbar.
+
+    Mit `lauf` (HIST-2A) wird der Lauf atomar mit der Entnahme angelegt.
+    """
     spalte = _SPALTE[typ]
 
     with get_conn() as conn:
@@ -105,7 +125,12 @@ def _entnehme(user_id: int, typ: str) -> CheckZugriff:
         )
 
     if user["abo_typ"] == "max":
-        return CheckZugriff(user_id=user_id, typ=typ, quelle=QUELLE_UNBEGRENZT)
+        if lauf:
+            with get_conn() as conn:
+                _lauf_anlegen(conn, lauf, user_id, typ, QUELLE_UNBEGRENZT)
+                conn.commit()
+        return CheckZugriff(user_id=user_id, typ=typ, quelle=QUELLE_UNBEGRENZT,
+                            lauf_id=lauf["lauf_id"] if lauf else None)
 
     # Reihenfolge (Consumer Pricing V1 FINAL):
     #   1. MAX-Abo (oben)          — Legacy, unbegrenzt
@@ -128,9 +153,12 @@ def _entnehme(user_id: int, typ: str) -> CheckZugriff:
                 f"WHERE id = ? AND {kandidat} > 0",
                 (user_id,),
             )
+            if result.rowcount == 1 and lauf:
+                _lauf_anlegen(conn, lauf, user_id, typ, kandidat)
             conn.commit()
         if result.rowcount == 1:
-            return CheckZugriff(user_id=user_id, typ=typ, quelle=kandidat)
+            return CheckZugriff(user_id=user_id, typ=typ, quelle=kandidat,
+                                lauf_id=lauf["lauf_id"] if lauf else None)
 
     raise HTTPException(
         status_code=402,
@@ -144,7 +172,7 @@ def _entnehme(user_id: int, typ: str) -> CheckZugriff:
     )
 
 
-def entnehme_kaufcheck(user_id: int) -> CheckZugriff:
+def entnehme_kaufcheck(user_id: int, lauf: dict | None = None) -> CheckZugriff:
     """Entnimmt genau eine KaufCheck-Berechtigung. Wirft 402, wenn keine da ist.
 
     BEWUSST KEINE FastAPI-Dependency mehr (Security Block 2, P1-6): Dependencies
@@ -153,12 +181,17 @@ def entnehme_kaufcheck(user_id: int) -> CheckZugriff:
     bezahltes Kontingent vernichtet. Der Router ruft das hier erst auf, wenn
     Body, Auth, API-Key und Rate-Limit durch sind.
     """
-    return _entnehme(user_id, "kauf")
+    return _entnehme(user_id, "kauf", lauf)
 
 
-def entnehme_verkaufscheck(user_id: int) -> CheckZugriff:
+def entnehme_verkaufscheck(user_id: int, lauf: dict | None = None) -> CheckZugriff:
     """Entnimmt genau eine VerkaufsCheck-Berechtigung (siehe entnehme_kaufcheck)."""
-    return _entnehme(user_id, "verkauf")
+    return _entnehme(user_id, "verkauf", lauf)
+
+
+def erstattbare_quellen() -> tuple[str, ...]:
+    """Alle Spalten, in die eine Erstattung zurueckbuchen darf (HIST-2A nutzt sie)."""
+    return (*_SPALTE.values(), *_PLUS_SPALTE.values(), _LEGACY_SPALTE)
 
 
 def refund_check_credit(zugriff: CheckZugriff) -> None:
