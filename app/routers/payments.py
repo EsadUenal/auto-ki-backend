@@ -265,6 +265,43 @@ def _ist_bezahlt(obj) -> bool:
     return status_ == "paid"
 
 
+def _feld(obj, name):
+    """Liest ein Feld aus StripeObject, Mock-Objekt oder dict; fehlend -> None."""
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def _als_id(wert) -> str | None:
+    """Abo-Referenz als String-ID oder expandiertes Objekt mit `id`."""
+    if isinstance(wert, str):
+        return wert or None
+    kandidat = _feld(wert, "id")
+    return kandidat if isinstance(kandidat, str) and kandidat else None
+
+
+def _invoice_subscription_id(obj) -> str | None:
+    """Abo-ID einer Rechnung, ueber beide Stripe-Formate.
+
+    Seit API 2025-03-31.basil (Endpunkt laeuft auf 2026-05-27.dahlia) steht sie
+    nur noch unter ``parent.subscription_details.subscription`` (bei
+    ``parent.type == "subscription_details"``); das Top-Level-Feld
+    ``subscription`` gilt nur noch fuer aeltere Payloads. Nennen beide Stellen
+    verschiedene Abos, ist die Zuordnung unklar -> None (nichts aendern).
+    """
+    top = _als_id(_feld(obj, "subscription"))
+    parent = _feld(obj, "parent")
+    neu = None
+    if _feld(parent, "type") == "subscription_details":
+        neu = _als_id(_feld(_feld(parent, "subscription_details"), "subscription"))
+    if top and neu and top != neu:
+        log.warning("invoice.paid mit widerspruechlichen Abo-IDs ignoriert (%s / %s)", top, neu)
+        return None
+    return neu or top
+
+
 def _entziehe(zahlung_id: str | None, grund: str) -> None:
     """Nimmt die Berechtigung einer rueckabgewickelten Zahlung zurueck.
 
@@ -641,7 +678,7 @@ def _verarbeite_event(event_type: str, obj) -> None:
         if billing_reason != "subscription_cycle":
             return   # Erstrechnung wird über checkout.session.completed verarbeitet
 
-        sub_id = getattr(obj, "subscription", None)
+        sub_id = _invoice_subscription_id(obj)
         if not sub_id:
             return
 
