@@ -1,8 +1,8 @@
 """
 Test: Monatliche Kontingente fuer KI-Chat und AutoFinder (Consumer V1 FINAL).
 
-  AD) Free 20 Chat-Nachrichten / Monat
-  AE) die 21. wird blockiert
+  AD) Free 5 Chat-Nachrichten / Monat (SEC-05, vorher 20)
+  AE) die 6. wird blockiert
   AF) Plus 100
   AG) die 101. wird blockiert
   AH) neuer Monat -> Reset
@@ -77,7 +77,7 @@ def req_fuer(uid, host="203.0.113.5"):
 
 check("Grenzen kommen zentral aus der Konfiguration",
       (CHAT_FREE_LIMIT_MONATLICH, CHAT_PLUS_LIMIT_MONATLICH,
-       AUTOFINDER_FREE_LIMIT_MONATLICH, AUTOFINDER_PLUS_LIMIT_MONATLICH) == (20, 100, 5, 50),
+       AUTOFINDER_FREE_LIMIT_MONATLICH, AUTOFINDER_PLUS_LIMIT_MONATLICH) == (5, 100, 5, 50),
       f"{CHAT_FREE_LIMIT_MONATLICH}/{CHAT_PLUS_LIMIT_MONATLICH}/"
       f"{AUTOFINDER_FREE_LIMIT_MONATLICH}/{AUTOFINDER_PLUS_LIMIT_MONATLICH}")
 
@@ -86,14 +86,14 @@ uid = neuer_user("chat-free@test.de")
 r = req_fuer(uid)
 for _ in range(CHAT_FREE_LIMIT_MONATLICH):
     ul.require_chat_kontingent(r)
-check("AD: Free darf 20 Chat-Nachrichten im Monat",
-      ul.stand(f"user:{uid}", ul.ART_CHAT) == 20)
+check("AD: Free darf 5 Chat-Nachrichten im Monat",
+      ul.stand(f"user:{uid}", ul.ART_CHAT) == 5)
 try:
     ul.require_chat_kontingent(r)
-    check("AE: die 21. wird blockiert", False)
+    check("AE: die 6. wird blockiert", False)
 except HTTPException as e:
     d = e.detail["fehler"]
-    check("AE: die 21. wird blockiert (429)", e.status_code == 429)
+    check("AE: die 6. wird blockiert (429)", e.status_code == 429)
     check("AE: strukturierter Fehler mit Monatstext",
           d["code"] == "monatslimit_erreicht" and "diesen Monat" in d["nachricht"], d["nachricht"])
     check("AE: Text nennt keine Technik/kein Fehler-Praefix",
@@ -121,7 +121,7 @@ naechster = (datetime.now(timezone.utc).replace(day=1) + timedelta(days=32)).str
 check("AH: im naechsten Monat ist wieder alles frei",
       ul.verbrauche(f"user:{uid}", ul.ART_CHAT, CHAT_FREE_LIMIT_MONATLICH, monat=naechster) is True)
 check("AH: der Zaehler des Vormonats bleibt unberuehrt",
-      ul.stand(f"user:{uid}", ul.ART_CHAT) == 20)
+      ul.stand(f"user:{uid}", ul.ART_CHAT) == 5)
 check("AI: die Periode ist ein Kalendermonat (YYYY-MM), kein Tag",
       len(ul.monat_utc()) == 7 and ul.monat_utc().count("-") == 1, ul.monat_utc())
 check("AI: es gibt keine Tagesfunktion mehr im Modul",

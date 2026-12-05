@@ -9,9 +9,11 @@ Prueft ueber den echten Router POST /api/v1/chat:
   G4) ein Bestandszaehler mit >= 5 Gastnachrichten im laufenden Monat wird
       nicht zurueckgesetzt und blockiert sofort
   G5) Monatswechsel: neues Fuenferkontingent, Vormonat unberuehrt
-  G6) angemeldete Anfrage von derselben (erschoepften) IP: weiter das
-      Kontokontingent (Free 20), kein Gastlimit
-  G7) Konfiguration: Gast 5, Free/Plus/AutoFinder unveraendert
+  G6) nach Anmeldung von derselben (erschoepften) IP: eigene 5 Kontonachrichten,
+      Gastverbrauch nicht uebertragen, die 6. vor Gemini/Tavily blockiert
+  G7) Konfiguration: Gast 5, Free 5, Plus/AutoFinder unveraendert
+  G8) Kontozaehler >= 5 im laufenden Monat wird nicht zurueckgesetzt
+  G9) Plus bleibt bei seinem bezahlten Kontingent
 
 Isolation: Temp-DB und Netzsperre VOR den App-Importen. Provider sind Mocks mit
 Aufrufzaehlern; jede zugelassene Anfrage loest genau 1 Gemini- und 1 Tavily-
@@ -128,9 +130,14 @@ def sende(c, stream=False):
 
 # ── G7) Konfiguration ────────────────────────────────────────────────────────
 check("G7: Gastlimit ist 5", CHAT_GAST_LIMIT_MONATLICH == 5, str(CHAT_GAST_LIMIT_MONATLICH))
-check("G7: Free/Plus/AutoFinder unveraendert (20/100/5/50)",
+import app.config as _cfg_mod  # noqa: E402
+_cfg_quelle = open(_cfg_mod.__file__, encoding="utf-8").read()
+check("G7: Free- und Gastlimit fest im Code (keine Env-Uebersteuerung)",
+      "AUTO_KI_CHAT_FREE_LIMIT_MONATLICH\"" not in _cfg_quelle
+      and "AUTO_KI_CHAT_GAST_LIMIT_MONATLICH" not in _cfg_quelle)
+check("G7: Free 5, Plus/AutoFinder unveraendert (5/100/5/50)",
       (CHAT_FREE_LIMIT_MONATLICH, CHAT_PLUS_LIMIT_MONATLICH,
-       AUTOFINDER_FREE_LIMIT_MONATLICH, AUTOFINDER_PLUS_LIMIT_MONATLICH) == (20, 100, 5, 50))
+       AUTOFINDER_FREE_LIMIT_MONATLICH, AUTOFINDER_PLUS_LIMIT_MONATLICH) == (5, 100, 5, 50))
 
 # ── G1/G2) dieselbe IP ───────────────────────────────────────────────────────
 IP_A = "203.0.113.11"
@@ -158,7 +165,10 @@ check("G2: bestehender Fehlercode (Frontend erkennt ihn)", f.get("code") == "mon
 check("G2: Text nennt 5 Gast-Nachrichten und diesen Monat",
       "5 kostenlosen Gast-Nachrichten" in f.get("nachricht", "") and "diesen Monat" in f.get("nachricht", ""),
       f.get("nachricht"))
-check("G2: Text verweist auf die kostenlose Anmeldung", "Melde dich kostenlos an" in f.get("nachricht", ""))
+check("G2: Text enthaelt den vorgegebenen Anmeldehinweis",
+      "Melde dich kostenlos an und erhalte 5 weitere Nachrichten pro Monat." in f.get("nachricht", "")
+      and f.get("hinweis") == "Melde dich kostenlos an und erhalte 5 weitere Nachrichten pro Monat.",
+      str(f))
 check("G2: Anmeldung statt Plus signalisiert",
       f.get("anmelden_hilft") is True and f.get("plus_hilft") is False, str(f))
 check("G2: Text nennt keine Technik",
@@ -207,24 +217,56 @@ with db.get_conn() as conn:
     uid = cur.lastrowid
 token = auth._make_token(uid, "sec05-konto@test.de")
 K = client(IP_A, cookies={"auth_token": token})
+check("G6: Gastverbrauch wird nicht auf das Konto uebertragen", ul.stand(f"user:{uid}", ul.ART_CHAT) == 0)
 vorher = stand()
-codes_k = [sende(K).status_code for _ in range(6)]
-check("G6: angemeldet ueber die erschoepfte Gast-IP: Nachricht 1-6 zulaessig",
-      codes_k == [200] * 6, str(codes_k))
+codes_k = [sende(K).status_code for _ in range(5)]
+check("G6: nach Anmeldung von derselben (erschoepften) IP: Nachricht 1-5 zulaessig",
+      codes_k == [200] * 5, str(codes_k))
 check("G6: zaehlt am Konto, nicht an der IP",
-      ul.stand(f"user:{uid}", ul.ART_CHAT) == 6 and ul.stand(f"ip:{IP_A}", ul.ART_CHAT) == 5)
-check("G6: Provider wie gewohnt aufgerufen", stand()["gemini"] == vorher["gemini"] + 6)
-# Das Router-Rate-Limit (20/min) ist nicht Gegenstand dieses Tests; ohne
-# Abschaltung antwortete die 21. Anfrage innerhalb einer Minute mit dem
-# Rate-Limit statt mit dem Kontingent.
-r_chat.limiter.enabled = False
-for _ in range(CHAT_FREE_LIMIT_MONATLICH - 6):
-    sende(K)
+      ul.stand(f"user:{uid}", ul.ART_CHAT) == 5 and ul.stand(f"ip:{IP_A}", ul.ART_CHAT) == 5)
+check("G6: Provider fuer die 5 Kontonachrichten wie gewohnt aufgerufen",
+      stand() == {k: vorher[k] + 5 for k in vorher}, f"{vorher} -> {stand()}")
+vorher = stand()
 rk = sende(K)
+rk2 = sende(K, stream=True)
 fk = (rk.json().get("detail") or rk.json()).get("fehler", {})
-check("G6: Konto bleibt beim bisherigen Free-Kontingent (21. blockiert, Plus-Hinweis)",
-      rk.status_code == 429 and ul.stand(f"user:{uid}", ul.ART_CHAT) == CHAT_FREE_LIMIT_MONATLICH
-      and fk.get("plus_hilft") is True and "Gast" not in fk.get("nachricht", ""), str(fk))
+check("G6: die 6. Kontonachricht wird blockiert (429, mit und ohne Stream)",
+      rk.status_code == 429 and rk2.status_code == 429, f"{rk.status_code}/{rk2.status_code}")
+check("G6: vor Gemini und Tavily blockiert", stand() == vorher, f"{vorher} -> {stand()}")
+check("G6: Kontohinweis verweist auf Plus (enthaelt laut Berechtigungslogik mehr Chat), nicht auf Gast",
+      fk.get("code") == "monatslimit_erreicht" and fk.get("plus_hilft") is True
+      and "Gast" not in fk.get("nachricht", "") and "5 kostenlosen KI-Chat-Nachrichten" in fk.get("nachricht", ""),
+      str(fk))
+check("G6: Plus enthaelt laut Berechtigungslogik mehr Chat-Nachrichten",
+      ul.limit_fuer(ul.ART_CHAT, True) == 100 > ul.limit_fuer(ul.ART_CHAT, False) == 5)
+
+# ── G8) Bestandszaehler eines Kontos im laufenden Monat bleibt ───────────────
+with db.get_conn() as conn:
+    cur = conn.execute("INSERT INTO users (email, password_hash, abo_typ, email_verified) VALUES (?,?,?,1)",
+                       ("sec05-bestand@test.de", "x", "none"))
+    conn.commit()
+    uid_b = cur.lastrowid
+    conn.execute("INSERT INTO usage_monat (schluessel, art, monat_utc, anzahl) VALUES (?,?,?,?)",
+                 (f"user:{uid_b}", ul.ART_CHAT, ul.monat_utc(), 12))
+    conn.commit()
+vorher = stand()
+rb = sende(client("192.0.2.44", cookies={"auth_token": auth._make_token(uid_b, "sec05-bestand@test.de")}))
+check("G8: Konto mit 12 Nachrichten (alte 20er-Grenze) ist sofort am Limit", rb.status_code == 429)
+check("G8: Kontozaehler wird nicht zurueckgesetzt", ul.stand(f"user:{uid_b}", ul.ART_CHAT) == 12)
+check("G8: kein Provider-Aufruf", stand() == vorher)
+
+# ── G9) Plus bleibt bei seinem bezahlten Kontingent ──────────────────────────
+from app import plus as _plus  # noqa: E402
+with db.get_conn() as conn:
+    cur = conn.execute("INSERT INTO users (email, password_hash, abo_typ, email_verified) VALUES (?,?,?,1)",
+                       ("sec05-plus@test.de", "x", "none"))
+    conn.commit()
+    uid_p = cur.lastrowid
+_plus.grant_periode(uid_p, f"sub_{uid_p}", None,
+                    int((datetime.now(timezone.utc) + timedelta(days=25)).timestamp()))
+P = client("192.0.2.55", cookies={"auth_token": auth._make_token(uid_p, "sec05-plus@test.de")})
+codes_p = [sende(P).status_code for _ in range(8)]
+check("G9: Plus-Konto ist nicht an die 5 gebunden (8 von 8 zulaessig)", codes_p == [200] * 8, str(codes_p))
 
 print()
 if FEHLER:

@@ -464,7 +464,7 @@ from app.config import (AUTOFINDER_ANONYM_DEMO_PRO_TAG,  # noqa: E402
                         CHAT_FREE_LIMIT_MONATLICH,
                         CHAT_PLUS_LIMIT_MONATLICH)
 check("P1-7 D: Chat-Limits unveraendert (20/100 pro Monat)",
-      (CHAT_FREE_LIMIT_MONATLICH, CHAT_PLUS_LIMIT_MONATLICH) == (20, 100))
+      (CHAT_FREE_LIMIT_MONATLICH, CHAT_PLUS_LIMIT_MONATLICH) == (5, 100))
 check("P1-7 D: AutoFinder-Limits unveraendert (5/50 pro Monat, 1 Demo/Tag)",
       (AUTOFINDER_FREE_LIMIT_MONATLICH, AUTOFINDER_PLUS_LIMIT_MONATLICH,
        AUTOFINDER_ANONYM_DEMO_PRO_TAG) == (5, 50, 1))

@@ -200,7 +200,7 @@ _BETA_VORTEILE = (
     "1 KaufCheck",
     "1 VerkaufsCheck",
     "5 AutoFinder-Suchen pro Monat",
-    "20 KI-Chat-Nachrichten pro Monat",
+    "5 KI-Chat-Nachrichten pro Monat",
     "Autokosten-Rechner unbegrenzt",
 )
 

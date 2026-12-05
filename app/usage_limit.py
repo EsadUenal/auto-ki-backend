@@ -5,7 +5,7 @@ WARUM MONAT STATT TAG
 ---------------------
 Die Vorgängerfassung zählte pro UTC-Kalendertag. Das deckelte zwar Missbrauch,
 passte aber nicht zum Produkt: verkauft wird in Monatskontingenten
-("20 Nachrichten im Monat", "100 im Plus"), und ein Tageslimit sagt dem Nutzer
+("5 Nachrichten im Monat", "100 im Plus"), und ein Tageslimit sagt dem Nutzer
 über seinen Tarif nichts. Zählung, Anzeige und Abrechnung sprechen jetzt
 dieselbe Sprache.
 
@@ -170,7 +170,7 @@ def _wirf_unbestaetigt() -> None:
     """P2-5: Gratis-LLM-Kontingente erst nach bestaetigter E-Mail.
 
     Ohne diese Huerde kostet ein Wegwerfkonto nichts und bringt je 5 AutoFinder-
-    Suchen und 20 Chats — beliebig oft wiederholbar. Bezahlte Leistungen sind
+    Suchen und 5 Chats — beliebig oft wiederholbar. Bezahlte Leistungen sind
     NICHT betroffen: wer einen Check kauft oder Plus hat, kommt hier nie an.
     """
     raise HTTPException(
@@ -365,10 +365,10 @@ def _wirf_gast_chat() -> None:
         detail={"fehler": {
             "code": "monatslimit_erreicht",
             "nachricht": (f"Du hast deine {CHAT_GAST_LIMIT_MONATLICH} kostenlosen Gast-Nachrichten "
-                          f"für diesen Monat genutzt. Melde dich kostenlos an, um weiterzuchatten – "
-                          f"mit Konto hast du {CHAT_FREE_LIMIT_MONATLICH} Nachrichten pro Monat."),
+                          f"für diesen Monat genutzt. Melde dich kostenlos an und erhalte "
+                          f"{CHAT_FREE_LIMIT_MONATLICH} weitere Nachrichten pro Monat."),
             "hinweis": (f"Melde dich kostenlos an und erhalte "
-                        f"{CHAT_FREE_LIMIT_MONATLICH} KI-Chat-Nachrichten pro Monat."),
+                        f"{CHAT_FREE_LIMIT_MONATLICH} weitere Nachrichten pro Monat."),
             "anmelden_hilft": True,
             "plus_hilft": False,
         }},
@@ -422,7 +422,7 @@ def _pruefe(request: Request, art: str) -> None:
 
 
 def require_chat_kontingent(request: Request) -> None:
-    """Erzwingt das monatliche Chat-Kontingent (Gast 5 je IP, Free 20, Plus 100)."""
+    """Erzwingt das monatliche Chat-Kontingent (Gast 5 je IP, Free 5, Plus 100)."""
     _pruefe(request, ART_CHAT)
 
 

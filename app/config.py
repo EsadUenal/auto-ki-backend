@@ -157,14 +157,17 @@ TRUSTED_PROXY_NETS: list[str] = [
 # Plus-Nutzer waere die Grenze je nach Kaufdatum verschoben. Die
 # CHECK-Kontingente von Plus folgen dagegen sehr wohl dem Stripe-Zeitraum
 # (siehe app/plus.py) — dort ist es die bezahlte Leistung.
-CHAT_FREE_LIMIT_MONATLICH = int(os.environ.get("AUTO_KI_CHAT_FREE_LIMIT_MONATLICH", "20"))
+# SEC-05: Free-Konto 5 Nachrichten pro Monat (vorher 20). Bewusst FEST und nicht
+# mehr per AUTO_KI_CHAT_FREE_LIMIT_MONATLICH: die Variable ist in Produktion noch
+# gesetzt und wuerde die neue Grenze sonst stillschweigend ueberschreiben.
+CHAT_FREE_LIMIT_MONATLICH = 5
 CHAT_PLUS_LIMIT_MONATLICH = int(os.environ.get("AUTO_KI_CHAT_PLUS_LIMIT_MONATLICH", "100"))
 AUTOFINDER_FREE_LIMIT_MONATLICH = int(os.environ.get("AUTO_KI_AUTOFINDER_FREE_LIMIT_MONATLICH", "5"))
 AUTOFINDER_PLUS_LIMIT_MONATLICH = int(os.environ.get("AUTO_KI_AUTOFINDER_PLUS_LIMIT_MONATLICH", "50"))
 
 # SEC-05: KI-Chat OHNE Login (Gast), gezaehlt je IP und UTC-Kalendermonat am
 # bestehenden IP-Anker in `usage_monat`. Bewusst KLEINER als das Free-Konto: die
-# IP ist austauschbar und traegt keine Identitaet. Das Free-Kontingent (20) haengt
+# IP ist austauschbar und traegt keine Identitaet. Das Free-Kontingent haengt
 # ausschliesslich am KONTO und bleibt davon unberuehrt.
 # Bewusst FEST, nicht per Umgebungsvariable: eine Fehlkonfiguration (z.B. 0)
 # wuerde die Gastgrenze sonst unbemerkt ganz aufheben.
