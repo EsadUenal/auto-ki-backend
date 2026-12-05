@@ -76,6 +76,7 @@ from app.config import (
     AUTOFINDER_FREE_LIMIT_MONATLICH,
     AUTOFINDER_PLUS_LIMIT_MONATLICH,
     CHAT_FREE_LIMIT_MONATLICH,
+    CHAT_GAST_LIMIT_MONATLICH,
     CHAT_PLUS_LIMIT_MONATLICH,
 )
 from app.database import get_conn
@@ -351,6 +352,29 @@ def _wirf_demo() -> None:
     )
 
 
+def _wirf_gast_chat() -> None:
+    """SEC-05: Gast-Chatkontingent (je IP und Monat) verbraucht.
+
+    Bestehender Code `monatslimit_erreicht`, damit das Frontend den Text ohne
+    Aenderung als Hinweis zeigt. Der Chat zeigt nur `nachricht` — der Weg zur
+    Anmeldung steht deshalb im Text selbst. Plus waere hier der falsche Hinweis:
+    der Gast hat sein kostenloses Kontokontingent noch vollstaendig vor sich.
+    """
+    raise HTTPException(
+        status_code=429,
+        detail={"fehler": {
+            "code": "monatslimit_erreicht",
+            "nachricht": (f"Du hast deine {CHAT_GAST_LIMIT_MONATLICH} kostenlosen Gast-Nachrichten "
+                          f"für diesen Monat genutzt. Melde dich kostenlos an, um weiterzuchatten – "
+                          f"mit Konto hast du {CHAT_FREE_LIMIT_MONATLICH} Nachrichten pro Monat."),
+            "hinweis": (f"Melde dich kostenlos an und erhalte "
+                        f"{CHAT_FREE_LIMIT_MONATLICH} KI-Chat-Nachrichten pro Monat."),
+            "anmelden_hilft": True,
+            "plus_hilft": False,
+        }},
+    )
+
+
 def _pruefe(request: Request, art: str) -> None:
     user_id = _user_id_aus_cookie(request)
     hat_legacy_abo, plus_aktiv = _nutzer_zustand(user_id)
@@ -380,6 +404,14 @@ def _pruefe(request: Request, art: str) -> None:
             return
         _wirf_demo()
 
+    # SEC-05: Chat OHNE Login — bestehender IP-Anker und bestehender Monatstopf
+    # (`usage_monat`, Art `chat`), nur mit eigener, kleinerer Grenze. Bereits im
+    # laufenden Monat gezaehlte Gastnachrichten zaehlen weiter.
+    if art == ART_CHAT and user_id is None:
+        if verbrauche(_schluessel(request, None), ART_CHAT, CHAT_GAST_LIMIT_MONATLICH):
+            return
+        _wirf_gast_chat()
+
     limit = limit_fuer(art, plus_aktiv)
     if verbrauche(_schluessel(request, user_id), art, limit):
         return
@@ -390,7 +422,7 @@ def _pruefe(request: Request, art: str) -> None:
 
 
 def require_chat_kontingent(request: Request) -> None:
-    """Erzwingt das monatliche Chat-Kontingent (Free 20, Plus 100)."""
+    """Erzwingt das monatliche Chat-Kontingent (Gast 5 je IP, Free 20, Plus 100)."""
     _pruefe(request, ART_CHAT)
 
 

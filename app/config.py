@@ -162,6 +162,14 @@ CHAT_PLUS_LIMIT_MONATLICH = int(os.environ.get("AUTO_KI_CHAT_PLUS_LIMIT_MONATLIC
 AUTOFINDER_FREE_LIMIT_MONATLICH = int(os.environ.get("AUTO_KI_AUTOFINDER_FREE_LIMIT_MONATLICH", "5"))
 AUTOFINDER_PLUS_LIMIT_MONATLICH = int(os.environ.get("AUTO_KI_AUTOFINDER_PLUS_LIMIT_MONATLICH", "50"))
 
+# SEC-05: KI-Chat OHNE Login (Gast), gezaehlt je IP und UTC-Kalendermonat am
+# bestehenden IP-Anker in `usage_monat`. Bewusst KLEINER als das Free-Konto: die
+# IP ist austauschbar und traegt keine Identitaet. Das Free-Kontingent (20) haengt
+# ausschliesslich am KONTO und bleibt davon unberuehrt.
+# Bewusst FEST, nicht per Umgebungsvariable: eine Fehlkonfiguration (z.B. 0)
+# wuerde die Gastgrenze sonst unbemerkt ganz aufheben.
+CHAT_GAST_LIMIT_MONATLICH = 5
+
 # AutoFinder OHNE Login: reine Demo, gezaehlt je UTC-Tag und IP.
 #
 # Der IP-Anker taugt fuer eine Demo, aber NICHT fuer ein Monatskontingent: hinter
