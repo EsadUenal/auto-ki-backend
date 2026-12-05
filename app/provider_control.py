@@ -49,6 +49,96 @@ class ProviderScope:
     # Ein am Budget gescheiterter RETRY gehört NICHT zu `skipped`: der Erstversuch dieser
     # Anfrage lief bereits, die Anfrage gilt als ausgeführt.
     retry_abgelehnt: dict[str, int] = field(default_factory=lambda: {"gemini": 0, "tavily": 0})
+    # Messwerte (nur KaufCheck/VerkaufsCheck): je erfolgreicher Gemini-Antwort die
+    # vom Anbieter gemeldeten Token-Zahlen. None = Feld nicht gemeldet (nie als 0).
+    gemini_antworten: list[dict[str, int | None]] = field(default_factory=list)
+    gemini_modelle: set[str] = field(default_factory=set)
+    gemini_modell_gemeldet: set[str] = field(default_factory=set)
+
+
+# Features, deren abgeschlossener Lauf Token-/Modell-Messwerte ausweist.
+_MESS_FEATURES = ("kaufcheck", "verkaufscheck")
+# (Logname, Attribute in usage_metadata). Fehlt ein Attribut oder ist es None,
+# gilt der Wert als nicht gemeldet.
+_TOKEN_FELDER = (
+    ("prompt", ("prompt_token_count",)),
+    ("antwort", ("candidates_token_count", "response_token_count")),
+    ("thoughts", ("thoughts_token_count",)),
+    ("gesamt", ("total_token_count",)),
+)
+# Ohne diese drei Felder ist eine Antwort fuer den Kapazitaetsabgleich unvollstaendig.
+# `thoughts` ist bei abgeschaltetem Thinking regulaer nicht gemeldet.
+_TOKEN_PFLICHT = ("prompt", "antwort", "gesamt")
+_MODELL_ZEICHEN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_/")
+
+
+def _modellname(wert: Any) -> str | None:
+    """Nur ein harmloser Bezeichner; alles andere wird verworfen statt geloggt."""
+    if not isinstance(wert, str) or not wert or len(wert) > 80:
+        return None
+    return wert if set(wert) <= _MODELL_ZEICHEN else None
+
+
+def erfasse_gemini_antwort(antwort: Any, modell: str | None) -> None:
+    """Merkt sich Modell und Token-Metadaten einer erfolgreichen Gemini-Antwort.
+
+    Wirkt nur in einem KaufCheck-/VerkaufsCheck-Scope. Liest ausschliesslich
+    Zaehler und Modellbezeichner, nie Inhalt. Darf den Lauf nie stoeren.
+    """
+    scope = current_scope()
+    if scope is None or scope.feature not in _MESS_FEATURES:
+        return
+    try:
+        name = _modellname(modell)
+        if name:
+            scope.gemini_modelle.add(name)
+        gemeldet = _modellname(getattr(antwort, "model_version", None))
+        if gemeldet:
+            scope.gemini_modell_gemeldet.add(gemeldet)
+        usage = getattr(antwort, "usage_metadata", None)
+        werte: dict[str, int | None] = {}
+        for log_name, attrs in _TOKEN_FELDER:
+            wert = None
+            if usage is not None:
+                for attr in attrs:
+                    roh = getattr(usage, attr, None)
+                    if isinstance(roh, int) and not isinstance(roh, bool) and roh >= 0:
+                        wert = roh
+                        break
+            werte[log_name] = wert
+        scope.gemini_antworten.append(werte)
+    except Exception:  # Messung ist Beiwerk — niemals den Check abbrechen
+        scope.gemini_antworten.append({n: None for n, _ in _TOKEN_FELDER})
+
+
+def _messwerte_text(scope: ProviderScope) -> str:
+    """Zusatzfelder fuer die provider_action-Zeile; fehlende Werte als `unbekannt`."""
+    antworten = scope.gemini_antworten
+    n = len(antworten)
+    teile = []
+    for log_name, _ in _TOKEN_FELDER:
+        werte = [a.get(log_name) for a in antworten]
+        if n and all(w is not None for w in werte):
+            teile.append(f"tokens_{log_name}={sum(werte)}")
+        else:
+            teile.append(f"tokens_{log_name}=unbekannt")
+    vollstaendig = sum(1 for a in antworten if all(a.get(f) is not None for f in _TOKEN_PFLICHT))
+    leer = sum(1 for a in antworten if all(v is None for v in a.values()))
+    if n == 0:
+        meta = "keine_antwort"
+    elif vollstaendig == n:
+        meta = "vollstaendig"
+    elif leer == n:
+        meta = "fehlt"
+    else:
+        meta = "unvollstaendig"
+    modell = ",".join(sorted(scope.gemini_modelle)) or "unbekannt"
+    gemeldet = ",".join(sorted(scope.gemini_modell_gemeldet)) or "unbekannt"
+    return (
+        f" gemini_model={modell} gemini_model_gemeldet={gemeldet}"
+        f" gemini_antworten={n} token_meta={meta} token_meta_vollstaendig={vollstaendig}/{n} "
+        + " ".join(teile)
+    )
 
 
 _scope_var: contextvars.ContextVar[ProviderScope | None] = contextvars.ContextVar(
@@ -174,11 +264,16 @@ async def provider_scope(feature: str, *, key: str = "anonymous"):
         yield scope
     finally:
         duration_ms = round((time.monotonic() - scope.started) * 1000)
+        try:
+            # gemini_calls zaehlt jeden tatsaechlichen Versuch inkl. Retries (claim_call).
+            zusatz = _messwerte_text(scope) if scope.feature in _MESS_FEATURES else ""
+        except Exception:
+            zusatz = " token_meta=messfehler"
         log.info(
             "provider_action feature=%s gemini_calls=%d tavily_calls=%d "
-            "gemini_retries=%d tavily_retries=%d duration_ms=%d",
+            "gemini_retries=%d tavily_retries=%d duration_ms=%d%s",
             scope.feature, scope.calls["gemini"], scope.calls["tavily"],
-            scope.retries["gemini"], scope.retries["tavily"], duration_ms,
+            scope.retries["gemini"], scope.retries["tavily"], duration_ms, zusatz,
         )
         # Slots zuerst freigeben: ein abgebrochener SSE-Generator kann in einem
         # fremden Kontext finalisiert werden, dann wirft reset() ValueError —

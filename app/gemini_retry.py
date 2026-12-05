@@ -44,6 +44,7 @@ from app.config import (
 from app.provider_control import (
     ProviderCallLimitExceeded,
     claim_call,
+    erfasse_gemini_antwort,
     log_provider_event,
 )
 
@@ -262,6 +263,7 @@ def with_retry_sync(fn: Callable[[], T], *, model: str | None = None) -> T:
             call_started = time.monotonic()
             result = fn()
             log_provider_event("gemini", status="success", attempt=attempt, started=call_started, model=model_name)
+            erfasse_gemini_antwort(result, model_name)
             return result
         except Exception as exc:
             kind, retryable = classify_gemini_error(exc)
@@ -292,6 +294,7 @@ async def with_retry(fn: Callable[[], Awaitable[T]], *, model: str | None = None
             remaining = max(0.1, GEMINI_TOTAL_TIMEOUT_SECONDS - (call_started - started_total))
             result = await asyncio.wait_for(fn(), timeout=min(GEMINI_TIMEOUT_SECONDS, remaining))
             log_provider_event("gemini", status="success", attempt=attempt, started=call_started, model=model_name)
+            erfasse_gemini_antwort(result, model_name)
             return result
         except Exception as exc:
             kind, retryable = classify_gemini_error(exc)
