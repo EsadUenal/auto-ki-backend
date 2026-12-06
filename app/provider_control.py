@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from app.config import (
+    PROVIDER_CHECK_RESERVE,
     PROVIDER_FEATURE_LIMITS,
     PROVIDER_GLOBAL_MAX_CONCURRENT,
     PROVIDER_USER_MAX_CONCURRENT,
@@ -147,6 +148,20 @@ _scope_var: contextvars.ContextVar[ProviderScope | None] = contextvars.ContextVa
 _counter_lock = threading.Lock()
 _global_active = 0
 _active_by_key: dict[str, int] = {}
+# Belegte Plaetze ohne bevorzugte Check-Berechtigung (Chat, AutoFinder, Rueckfragen,
+# Admin ... UND Checks ohne belegt bezahlten Anspruch). Sie duerfen zusammen hoechstens
+# PROVIDER_GLOBAL_MAX_CONCURRENT - PROVIDER_CHECK_RESERVE belegen; bevorzugte Checks
+# (serverseitig ermittelt, siehe check_gate.hat_bevorzugte_berechtigung) nutzen den
+# ganzen Pool (Reserve + freie Plaetze).
+_other_active = 0
+
+
+def _check_reserve() -> int:
+    """Reserve passend zur JETZT geltenden Gesamtgrenze (min(Obergrenze, Gesamt // 4)).
+
+    Mit der Config-Regel identisch; skaliert aber mit, wenn die Gesamtgrenze zur
+    Laufzeit abweicht, damit "andere" Aktionen nie auf eine negative Grenze fallen."""
+    return min(PROVIDER_CHECK_RESERVE, max(0, PROVIDER_GLOBAL_MAX_CONCURRENT) // 4)
 
 
 def request_cost_key(request: Any | None, user_id: int | None = None) -> str:
@@ -240,22 +255,32 @@ def log_provider_event(
 
 
 @asynccontextmanager
-async def provider_scope(feature: str, *, key: str = "anonymous"):
-    """Begrenzt Calls und parallele Aktionen; verschachtelte Scopes teilen Budget."""
+async def provider_scope(feature: str, *, key: str = "anonymous", bevorzugt: bool = False):
+    """Begrenzt Calls und parallele Aktionen; verschachtelte Scopes teilen Budget.
+
+    `bevorzugt`: nur fuer Checks mit serverseitig ermittelter, belegt bezahlter
+    Berechtigung (provider_action). Bevorzugte Aktionen duerfen den ganzen Pool
+    nutzen; alle anderen zusammen hoechstens Gesamt - PROVIDER_CHECK_RESERVE."""
     existing = current_scope()
     if existing is not None:
         yield existing
         return
 
     limits = dict(PROVIDER_FEATURE_LIMITS.get(feature, PROVIDER_FEATURE_LIMITS["unscoped"]))
-    global _global_active
+    global _global_active, _other_active
+    ist_check = bool(bevorzugt)
     with _counter_lock:
         key_active = _active_by_key.get(key, 0)
         if _global_active >= PROVIDER_GLOBAL_MAX_CONCURRENT:
             raise ProviderCapacityExceeded("Der Dienst ist momentan ausgelastet.")
+        if (not ist_check
+                and _other_active >= PROVIDER_GLOBAL_MAX_CONCURRENT - _check_reserve()):
+            raise ProviderCapacityExceeded("Der Dienst ist momentan ausgelastet.")
         if key_active >= PROVIDER_USER_MAX_CONCURRENT:
             raise ProviderCapacityExceeded("Für dieses Konto laufen bereits Analysen.")
         _global_active += 1
+        if not ist_check:
+            _other_active += 1
         _active_by_key[key] = key_active + 1
 
     scope = ProviderScope(feature, limits, key)
@@ -280,6 +305,8 @@ async def provider_scope(feature: str, *, key: str = "anonymous"):
         # der Slot darf dabei nicht dauerhaft belegt bleiben.
         with _counter_lock:
             _global_active = max(0, _global_active - 1)
+            if not ist_check:
+                _other_active = max(0, _other_active - 1)
             left = _active_by_key.get(key, 1) - 1
             if left <= 0:
                 _active_by_key.pop(key, None)
@@ -291,6 +318,26 @@ async def provider_scope(feature: str, *, key: str = "anonymous"):
             pass
 
 
+# Check-Features -> Check-Art im Berechtigungs-Gate (app/check_gate.py).
+_CHECK_TYP = {"kaufcheck": "kauf", "verkaufscheck": "verkauf"}
+
+
+def _bevorzugt(feature: str, user_id: int | None) -> bool:
+    """Lesende Vorabpruefung: hat dieses Konto fuer GENAU diesen Check einen belegt
+    bezahlten, jetzt nutzbaren Anspruch? Jeder Fehler/Zweifel -> False (kein Vorrang).
+    Bucht nichts ab; die atomare Abbuchung in check_gate._entnehme prueft den dann
+    aktuellen Stand erneut."""
+    typ = _CHECK_TYP.get(feature)
+    if typ is None or not isinstance(user_id, int):
+        return False
+    try:
+        from app.check_gate import hat_bevorzugte_berechtigung
+        return hat_bevorzugte_berechtigung(user_id, typ)
+    except Exception:
+        log.warning("Vorrangpruefung fehlgeschlagen (feature=%s) — kein Vorrang", feature)
+        return False
+
+
 def provider_action(feature: str) -> Callable:
     """Decorator für normale async Endpunkte/Funktionen (keine Async-Generatoren)."""
     def decorate(fn: Callable) -> Callable:
@@ -300,7 +347,7 @@ def provider_action(feature: str) -> Callable:
             if request is None:
                 request = next((a for a in args if hasattr(a, "cookies") and hasattr(a, "client")), None)
             key = request_cost_key(request, kwargs.get("user_id"))
-            async with provider_scope(feature, key=key):
+            async with provider_scope(feature, key=key, bevorzugt=_bevorzugt(feature, kwargs.get("user_id"))):
                 return await fn(*args, **kwargs)
         return wrapped
     return decorate

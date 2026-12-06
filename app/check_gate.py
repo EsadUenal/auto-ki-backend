@@ -104,13 +104,58 @@ def _lauf_anlegen(conn, lauf: dict, user_id: int, typ: str, quelle: str) -> None
     )
 
 
+def _kandidaten(typ: str, plus_aktiv: bool) -> list[str]:
+    """Reihenfolge der Toepfe, aus denen ein Check entnommen wird (Consumer Pricing V1).
+
+    EINE Regelkette fuer Abbuchung (`_entnehme`) UND die lesende Vorabpruefung
+    (`naechste_quelle`): Plus-Monatskontingent (nur bei laufendem Zeitraum) vor
+    gekauftem Guthaben vor generischem Altguthaben.
+    """
+    kandidaten = [_SPALTE[typ], _LEGACY_SPALTE]
+    if plus_aktiv:
+        kandidaten.insert(0, _PLUS_SPALTE[typ])
+    return kandidaten
+
+
+def naechste_quelle(user_id: int, typ: str) -> str | None:
+    """LESEND: Topf, aus dem `_entnehme` jetzt entnehmen wuerde (None = keine Berechtigung).
+
+    Bucht nichts ab und legt keinen Lauf an. Der Stand kann sich bis zur Abbuchung
+    aendern; massgeblich bleibt allein das atomare UPDATE in `_entnehme`.
+    """
+    spalten = [_SPALTE[typ], _PLUS_SPALTE[typ], _LEGACY_SPALTE]
+    with get_conn() as conn:
+        user = conn.execute(
+            f"SELECT abo_typ, plus_period_end, {', '.join(spalten)} FROM users WHERE id=?",
+            (user_id,),
+        ).fetchone()
+    if not user:
+        return None
+    if user["abo_typ"] == "max":
+        return QUELLE_UNBEGRENZT
+    for kandidat in _kandidaten(typ, plus.ist_aktiv(user)):
+        if (user[kandidat] or 0) > 0:
+            return kandidat
+    return None
+
+
+def hat_bevorzugte_berechtigung(user_id: int, typ: str) -> bool:
+    """LESEND: nutzt dieser Check einen belegt bezahlten Anspruch (Vorrang im Provider-Pool)?
+
+    Qualifiziert: MAX-Abo, Plus-Monatskontingent (laufender bezahlter Zeitraum) und
+    gekauftes typgebundenes Guthaben. NICHT qualifiziert: generisches Altguthaben —
+    es ist weiter nutzbar, seine bezahlte Herkunft ist aber nicht belegt (dieselbe
+    Spalte wird von Abo, Einzelkauf und frueher Registrierung beschrieben).
+    """
+    quelle = naechste_quelle(user_id, typ)
+    return quelle is not None and quelle != _LEGACY_SPALTE
+
+
 def _entnehme(user_id: int, typ: str, lauf: dict | None = None) -> CheckZugriff:
     """Prüft und entnimmt EIN Kontingent. Wirft 401/402, wenn nichts verfügbar.
 
     Mit `lauf` (HIST-2A) wird der Lauf atomar mit der Entnahme angelegt.
     """
-    spalte = _SPALTE[typ]
-
     with get_conn() as conn:
         user = conn.execute(
             "SELECT abo_typ, plus_period_end FROM users WHERE id=?", (user_id,)
@@ -142,9 +187,7 @@ def _entnehme(user_id: int, typ: str, lauf: dict | None = None) -> CheckZugriff:
     # Guthaben abgebucht, verloere der Nutzer dauerhaftes Eigentum, waehrend die
     # bezahlte Monatsleistung ungenutzt verfaellt. Umgekehrt geht nichts
     # verloren, was er nicht ohnehin verloren haette.
-    kandidaten = [spalte, _LEGACY_SPALTE]
-    if plus_aktiv:
-        kandidaten.insert(0, _PLUS_SPALTE[typ])
+    kandidaten = _kandidaten(typ, plus_aktiv)
 
     for kandidat in kandidaten:
         with get_conn() as conn:

@@ -261,6 +261,12 @@ TAVILY_MAX_RESULTS = int(os.environ.get("AUTO_KI_TAVILY_MAX_RESULTS", "20"))
 
 PROVIDER_GLOBAL_MAX_CONCURRENT = int(os.environ.get("AUTO_KI_PROVIDER_GLOBAL_MAX_CONCURRENT", "32"))
 PROVIDER_USER_MAX_CONCURRENT = int(os.environ.get("AUTO_KI_PROVIDER_USER_MAX_CONCURRENT", "2"))
+# Reserve im gemeinsamen Pool fuer bezahlte KaufChecks/VerkaufsChecks (Soft Launch):
+# alle anderen Funktionen zusammen belegen hoechstens Gesamt - Reserve. Fest im Code.
+# Regel fuer abweichende Gesamtgrenzen: Reserve = min(8, Gesamt // 4) — bei 32 genau 8,
+# bei kleinem Pool hoechstens ein Viertel, sodass anderen Funktionen stets >= 3/4 bleiben.
+PROVIDER_CHECK_RESERVE_MAX = 8
+PROVIDER_CHECK_RESERVE = min(PROVIDER_CHECK_RESERVE_MAX, max(0, PROVIDER_GLOBAL_MAX_CONCURRENT) // 4)
 PROVIDER_ADMIN_IMAGE_BATCH_MAX = int(os.environ.get("AUTO_KI_PROVIDER_ADMIN_IMAGE_BATCH_MAX", "20"))
 
 # Maximale echte Provider-Aufrufe pro Aktion (inklusive Retries und Tavily
