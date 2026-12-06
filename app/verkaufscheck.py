@@ -19,6 +19,7 @@ from app.carapi_provider import (
     ist_aktiv as carapi_aktiv,
 )
 from app.claim_sicherheit import entschaerfe_verstaerkungen
+from app import ki_preisschaetzung
 from app.config import TAVILY_API_KEY
 from app.verkaufsplan import baue_verkaufsplan, getriebe_bezeichnung, leistung
 from app.database import get_alle_baureihen_kurz, get_alle_motorvarianten_kurz
@@ -88,6 +89,7 @@ AUSGABE: Ausschließlich gültiges JSON. WICHTIG: Zuerst die Zahlfelder, dann "b
   "verkaufsdauer_tage_maximal": <integer Tage, z.B. 90 für 3 Monate, PFLICHT wenn ableitbar>,
   "marktpreis_min": <integer EUR aus Web, null wenn kein Web>,
   "marktpreis_max": <integer EUR aus Web, null wenn kein Web>,
+  "ki_preisschaetzung": <NUR wenn ein Block "KI-PREISSCHÄTZUNG" vorliegt: {"von_eur": <integer>, "bis_eur": <integer>} oder null; sonst weglassen>,
   "preis_evidence_ids": [<IDs aus "VERFÜGBARE EVIDENCE", die die Preisempfehlung stützen; sonst []>],
   "strategie_evidence_ids": [<IDs, die Verkaufsstrategie/Marktpositionierung stützen; sonst []>],
   "argument_evidence_ids": [<IDs zu zentralen Verkaufsargumenten/Risiken; sonst []>],
@@ -476,7 +478,16 @@ async def run_verkaufscheck(req: VerkaufsCheckRequest, retry: bool = False) -> d
         # das Modell darf sie weder aufgreifen noch eine eigene Zahl erfinden.
         if carapi_anfrage is not None and carapi_aktiv():
             strategie_block = _MARKT_SEPARAT_BLOCK
-    user_msg = "\n\n".join(filter(None, [_format_fahrzeug(req), db_ctx, web_ctx,
+    # Optionale grobe KI-Preisschätzung: nur im No-Market-Pfad, im SELBEN Aufruf. Der
+    # Bericht nutzt Preisvorstellung und Untergrenze (Verhandlung, Preistipps) und behält
+    # sie daher UNVERÄNDERT im Prompt. Sie unterdrücken die Spanne NICHT; der Block
+    # untersagt ausdrücklich, sie (oder Preise im Freitext) als Zielwert zu nutzen.
+    schaetz_block = ("" if markt_verfuegbar
+                     else ki_preisschaetzung.prompt_block(req, preisforderung_sperrt=False))
+    fahrzeug_text = _format_fahrzeug(req)
+    if schaetz_block:
+        markt_block = "\n\n".join(filter(None, [markt_block, schaetz_block]))
+    user_msg = "\n\n".join(filter(None, [fahrzeug_text, db_ctx, web_ctx,
                                          markt_block, preis_block, strategie_block, evidence_block]))
     try:
         result = await call_gemini_json(_SYSTEM, user_msg)
@@ -485,6 +496,8 @@ async def run_verkaufscheck(req: VerkaufsCheckRequest, retry: bool = False) -> d
         # parallel laufende Marktabruf nicht als unbeachtete Task zurueckbleiben.
         markt_task.cancel()
         raise
+    ki_spanne = (ki_preisschaetzung.schaetzung(result.get(ki_preisschaetzung.FELD), req, identitaet)
+                 if schaetz_block and isinstance(result, dict) else None)
     if result.get("bericht"):
         result["bericht"] = postprocess_answer(result["bericht"])
         # §26: Sicherheitsnetz NACH der Prompt-Regel — entfernt eine konkret erfundene
@@ -628,6 +641,8 @@ async def run_verkaufscheck(req: VerkaufsCheckRequest, retry: bool = False) -> d
         "research_status":             status,
         "marktpreis_min":              result.get("marktpreis_min"),
         "marktpreis_max":              result.get("marktpreis_max"),
+        # Grobe KI-Schätzung, KEIN Marktpreis; None = keine Spanne (additiv, Altberichte ohne Feld).
+        "ki_preisschaetzung":          ki_spanne,
         "baureihe_erkannt":            baureihe["id"] if baureihe else None,
         "motor_erkannt":               motor_match["variante_id"] if motor_match else None,
         # P1 #1: Verlässlichkeit der Fahrzeug-Zuordnung (analog KaufCheck). Bei

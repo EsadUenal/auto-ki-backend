@@ -1238,6 +1238,9 @@ class KaufCheckResponse(BaseModel):
     # Verkaufscheck nutzt es weiterhin — dort IST der Marktpreis das Produkt).
     # Default für Alt-Checks: completed_high.
     research_status: str = "completed_high"
+    # Grobe KI-Preisschätzung (app/ki_preisschaetzung.py): {von_eur, bis_eur, label, quelle}
+    # oder None. KEIN Marktpreis, kein Urteil; Altberichte ohne das Feld bleiben gültig.
+    ki_preisschaetzung: dict[str, Any] | None = None
     # Security Block 2 (P1-4): serverseitig ausgestellter Nachweis, dass DIESER
     # Lauf wirklich stattgefunden hat. Das Frontend reicht ihn beim Speichern an
     # POST /checks zurueck; nur damit gilt ein gespeicherter Check als echt.
@@ -1429,6 +1432,9 @@ class VerkaufsCheckResponse(BaseModel):
     # verdict = "unbekannt"; KEIN Fehler, KEINE Kontingent-Rückerstattung).
     # "research_failed" wird weiterhin nicht als fertiger Check geliefert.
     research_status: str = "completed_high"
+    # Grobe KI-Preisschätzung (app/ki_preisschaetzung.py): {von_eur, bis_eur, label, quelle}
+    # oder None. KEIN Marktpreis, kein Urteil; Altberichte ohne das Feld bleiben gültig.
+    ki_preisschaetzung: dict[str, Any] | None = None
     # Security Block 2 (P1-4): serverseitig ausgestellter Nachweis, dass DIESER
     # Lauf wirklich stattgefunden hat. Das Frontend reicht ihn beim Speichern an
     # POST /checks zurueck; nur damit gilt ein gespeicherter Check als echt.

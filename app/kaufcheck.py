@@ -36,6 +36,7 @@ from app.car_lookup import (
     find_baureihe_mit_vertrauen, find_motor, build_db_context, call_gemini_json,
     _notfall_extraktion,
 )
+from app import ki_preisschaetzung
 from app.config import TAVILY_API_KEY
 from app.database import get_alle_baureihen_kurz, get_alle_motorvarianten_kurz
 from app.empfehlungs_floor import wende_floor_an
@@ -140,6 +141,7 @@ Ein ungeprüfter Wartungshinweis ist KEINE starre Herstellervorgabe.
 Nenne den Motorcode exakt so, wie er im DB-Kontext steht.
 [[STILREGEL]]
 Gib ausschließlich JSON mit risiko_evidence_ids aus: eine Liste vorhandener IDs für die Darstellung.
+Nur wenn ein Block "KI-PREISSCHÄTZUNG" vorliegt, gehört zusätzlich das Feld ki_preisschaetzung dazu.
 Freier Berichtstext, Preise und Empfehlungen werden nicht übernommen.
 """
 
@@ -471,8 +473,17 @@ async def run_kaufcheck(req: KaufCheckRequest, retry: bool = False) -> dict:
     else:
         markt_block = no_market_prompt_block()
         preis_block = ""
+    # Optionale grobe KI-Preisschätzung: nur im No-Market-Pfad, im SELBEN Aufruf. Vom Modell
+    # wird hier ausschließlich `risiko_evidence_ids` übernommen; der Preis wird im Bericht
+    # nicht verwertet, daher darf die strukturierte Preiszeile im Schätzpfad fehlen. Eine
+    # Preisforderung im Freitext verhindert den Schätzpfad (prompt_block -> leer).
+    schaetz_block = "" if markt_verfuegbar else ki_preisschaetzung.prompt_block(req)
+    inserat_text = _format_inserat(req)
+    if schaetz_block:
+        inserat_text = ki_preisschaetzung.ohne_preiszeilen(inserat_text)
+        markt_block = "\n\n".join(filter(None, [markt_block, schaetz_block]))
     datum_zeile = f"HEUTIGES DATUM: {heute.month:02d}/{heute.year}"
-    user_msg = "\n\n".join(filter(None, [datum_zeile, _format_inserat(req),
+    user_msg = "\n\n".join(filter(None, [datum_zeile, inserat_text,
                                          hu_prompt_zeile(hu, heute, hu_konflikt), motor_status, db_ctx, web_ctx,
                                          laufleistung_block, markt_block,
                                          preis_block, evidence_block]))
@@ -482,6 +493,10 @@ async def run_kaufcheck(req: KaufCheckRequest, retry: bool = False) -> dict:
     # und eine saubere Fehlermeldung zeigt, statt hier einen wertlosen "unbekannt"-
     # Bericht als scheinbaren Erfolg (200 OK) zurückzugeben.
     result = await call_gemini_json(_SYSTEM, user_msg)
+    # Die Schätzung wird VOR dem Verwerfen des Modelltexts herausgenommen und erst
+    # am Ende (nach allen Entscheidungen) angehängt. Fehlerhaftes -> None, nie ein Abbruch.
+    ki_spanne = (ki_preisschaetzung.schaetzung(result.get(ki_preisschaetzung.FELD), req, identitaet)
+                 if schaetz_block and isinstance(result, dict) else None)
     # Only ID selections cross the LLM boundary. All assertions remain in the
     # canonical objects, including the recommendation's existing safety floor.
     # Der technische KANDIDAT der Empfehlung. Ob er ausgegeben werden darf,
@@ -662,6 +677,8 @@ async def run_kaufcheck(req: KaufCheckRequest, retry: bool = False) -> dict:
         "research_status":  status,
         "marktpreis_min":   result.get("marktpreis_min"),
         "marktpreis_max":   result.get("marktpreis_max"),
+        # Grobe KI-Schätzung, KEIN Marktpreis; None = keine Spanne (additiv, Altberichte ohne Feld).
+        "ki_preisschaetzung": ki_spanne,
         "baureihe_erkannt": baureihe["id"] if baureihe else None,
         "motor_erkannt":    motor_match["variante_id"] if motor_match else None,
         "quelle":           quelle,
