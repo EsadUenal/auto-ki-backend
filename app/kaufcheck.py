@@ -185,6 +185,10 @@ def _format_inserat(req: KaufCheckRequest) -> str:
     # LIVE-RUN-BEFUND: eine im Inseratstext ausdruecklich genannte letzte Wartung
     # kam nirgends strukturiert an — der Bericht fragte danach, obwohl sie dastand.
     lines.append(wartungsangabe_prompt_zeile(wartungsangabe_aus_request(req)))
+    # KCR-02/KCR-08: ausdrückliche Bauteilangaben ("Zahnriemen bei 178.000 km gewechselt",
+    # "kein Nachweis zum Zahnriemenwechsel") — als Angabe, ohne Fälligkeit.
+    from app import bauteil_angabe
+    lines += [bauteil_angabe.prompt_zeile(g) for g in bauteil_angabe.gruppen(bauteil_angabe.aus_request(req))]
     return "\n".join(z for z in lines if z)
 
 

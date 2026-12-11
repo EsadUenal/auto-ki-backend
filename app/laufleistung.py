@@ -1503,6 +1503,37 @@ def norm_bauteil(text: str | None) -> str:
 
 # ── Öffentliche API ───────────────────────────────────────────────────────────
 
+_ERLEDIGT_SATZ = "ob die Arbeit bereits erledigt ist, geht aus den vorliegenden Daten nicht hervor."
+
+
+def _mit_inseratangabe(hinweise: list, req) -> list:
+    """KCR-02/KCR-08-Nacharbeit: nennt das Inserat zum Bauteil eines Wartungspunkts eine Durchfuehrung
+    ("Zahnriemen und Wasserpumpe bei 178.000 km gewechselt") oder einen fehlenden Nachweis, steht das
+    im Hinweis. Der Satz "ob die Arbeit bereits erledigt ist, geht ... nicht hervor" bliebe sonst neben
+    einer ausdruecklichen Inseratangabe stehen und liefe in Frontend-Karte und Modellprompt.
+    Es entsteht KEIN neuer Wartungspunkt und keine Faelligkeitsaussage; ohne Datenbank-Wartungspunkt zum
+    Bauteil (Duster) aendert sich nichts. Die Angabe bleibt eine Angabe, kein geprüfter Nachweis."""
+    if not hinweise:
+        return hinweise
+    from app import bauteil_angabe as ba
+    gruppen = ba.gruppen(ba.aus_request(req))
+    if not gruppen:
+        return hinweise
+    out = []
+    for w in hinweise:
+        komp = ba.komponente(w.bauteil)
+        g = next((g for g in gruppen if any(a.bauteil == komp for a in g)), None) if komp else None
+        if g is None:
+            out.append(w)
+            continue
+        text = w.hinweis.replace(
+            _ERLEDIGT_SATZ,
+            "ob die Arbeit erledigt wurde, ist durch die Daten nicht belegt; dazu liegt nur die folgende "
+            "Angabe des Inserats vor.")
+        out.append(w.model_copy(update={"hinweis": f"{text} {ba.satz(g)}"}))
+    return out
+
+
 def build_laufleistungskontext(req, insights: list[Insight] | None,
                                *, heute_jahr: int | None = None) -> Laufleistungskontext | None:
     """Baut den Laufleistungskontext — oder None, wenn nichts Belastbares übrig bleibt.
@@ -1527,6 +1558,7 @@ def build_laufleistungskontext(req, insights: list[Insight] | None,
     alter = fahrzeugalter(getattr(req, "baujahr", None), heute_jahr=heute_jahr)
     pro_jahr = km_pro_jahr(km, alter)
     hinweise = _wartungshinweise(insights or [], km, alter) if km else []
+    hinweise = _mit_inseratangabe(hinweise, req)
 
     ctx = Laufleistungskontext(
         kilometerstand=km,

@@ -273,8 +273,14 @@ fr = [a for a in aktionen(r, "verkaeuferfragen") if "Zahnriemen" in (a.get("tite
 check("C8 Verkäuferfrage Zahnriemen: beide Alternativen, ausdrücklich nicht bewertet",
       len(fr) == 1 and "120.000 km (PD) / 180.000 km (CR)" in (fr[0].get("aktion") or "")
       and "nicht bewertet" in (fr[0].get("aktion") or ""))
-dk = [a for a in aktionen(r, "dokumente") if a.get("titel") == "Wartungsnachweis Zahnriemen"]
-check("C9 Unterlage „Wartungsnachweis Zahnriemen“ unverändert vorhanden", len(dk) == 1)
+# KCR-02/KCR-08-Nacharbeit: das Inserat nennt "Zahnriemen und Wasserpumpe wurden bei 178.000 km
+# gewechselt". Die Unterlage bleibt EINE, trägt jetzt aber die Inseratangabe (statt des allgemeinen
+# Titels "Wartungsnachweis Zahnriemen") und behält den unbewerteten DB-Bezug.
+dk = [a for a in aktionen(r, "dokumente") if "Zahnriemen" in (a.get("titel") or "")]
+check("C9 genau eine Zahnriemen-Unterlage: Beleg zur Inseratangabe, DB-Bezug unbewertet erhalten",
+      len(dk) == 1 and "Beleg zum angegebenen Wechsel von Zahnriemen und Wasserpumpe bei rund 178.000 km"
+      in (dk[0].get("titel") or "") and "120.000 km (PD) / 180.000 km (CR)" in (dk[0].get("aktion") or "")
+      and "nicht bewertet" in (dk[0].get("aktion") or ""), str(dk)[:400])
 pd_titel = ("Ölpumpenantrieb", "Injektoren", "Zylinderkopf")
 check("C10 PD-Motor-Schwachstellen (2005-2008) erscheinen bei Baujahr 2009 nicht",
       not any(any(t in (i.titel or "") for t in pd_titel) for i in r.insights))

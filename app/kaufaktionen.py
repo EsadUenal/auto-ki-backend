@@ -1502,6 +1502,7 @@ def build_kaufaktionen(req, baureihe: dict | None, motor_match: dict | None,
     # automatisch gegen einen Web-Fakt zum selben Bauteil, ohne Sonderfall.
     _aus_web_evidence(s, insights)
     _aus_inserat(s, req, hu)
+    _aus_bauteilangaben(s, req)
 
     fahrzeug = _fahrzeug_kurzbezeichnung(req, baureihe)
     getriebe = getriebe_art(req, motor_match)
@@ -2577,6 +2578,42 @@ def _aus_laufleistung(s: _Sammler, kontext, insights: list[Insight] | None = Non
 
 
 # ── 5) Inserat-Angaben (§8 — nur was der Nutzer tatsächlich angegeben hat) ───
+
+def _aus_bauteilangaben(s: _Sammler, req) -> None:
+    """KCR-02/KCR-08: ausdrückliche Bauteilangaben des Inserats (app/bauteil_angabe.py).
+
+    Gibt es zum Bauteil bereits einen Wartungspunkt (Frage/Unterlage), wird DIESER geschärft:
+    nicht mehr "wurde es gemacht, wann, bei welchem Kilometerstand?", sondern die Angabe des
+    Inserats plus Beleg. Die hinterlegte Datenangabe bleibt als Bezug im Text. Ohne
+    Wartungspunkt entsteht je Angabe EINE Frage und EINE Unterlage. Läuft nach allen anderen
+    Quellen, weil der `_Sammler` sonst den zuerst eingetragenen Text behält.
+    """
+    from app import bauteil_angabe as ba
+    for gruppe in ba.gruppen(ba.aus_request(req)):
+        namen = {a.bauteil for a in gruppe}
+        frage, frage_text = ba.frage(gruppe)
+        dok_titel, dok_text = ba.dokument(gruppe)
+        getroffen = False
+        for bereich, titel, text in ((VERKAEUFERFRAGEN, frage, frage_text), (DOKUMENTE, dok_titel, dok_text)):
+            for schluessel, aktion in s._pro_bereich[bereich].items():
+                if aktion.kategorie != "wartung":
+                    continue
+                if ba.komponente(s._erstes_bauteil.get((bereich, schluessel))) not in namen:
+                    continue
+                falls = re.match(r"Falls [^:]{1,60}:\s*", aktion.titel or "")
+                aktion.titel = (falls.group(0) if falls else "") + titel
+                aktion.aktion = f"{text} Hinterlegte Datenangabe zum Bezug: {aktion.aktion}"
+                aktion.rang = max(aktion.rang, _R_ANGABE_FEHLT + 40)
+                aktion.prioritaet = _prioritaet(aktion.rang)
+                getroffen = True
+        if getroffen:
+            continue
+        schluessel = "bauteil-inserat-" + "-".join(sorted(_norm(n) for n in namen))
+        s.add(VERKAEUFERFRAGEN, schluessel, frage, frage_text, _R_ANGABE_FEHLT + 40,
+              kategorie="inserat", gruppe="Angaben aus dem Inserat")
+        s.add(DOKUMENTE, schluessel, dok_titel, dok_text, _R_DOKUMENT_STANDARD + 30,
+              kategorie="inserat", gruppe="Angaben aus dem Inserat")
+
 
 def _aus_inserat(s: _Sammler, req, hu=None) -> None:
     """Dokumenten- und Nachfrage-Aktionen aus den Inserat-Angaben.

@@ -37,6 +37,8 @@ WAS DIE GETRIEBEART BEWIRKT (und was nicht):
   Wartung, Rueckrufe) — nie aus der Getriebeart allein.
 """
 
+import re
+
 AUTOMATIK = "automatik"
 MANUELL = "manuell"
 ARTEN = (AUTOMATIK, MANUELL)
@@ -51,6 +53,45 @@ MANUELL_WORTE = ("schaltgetriebe", "handschalt", "manuell", "handschalter", "sch
 # Anzeigeform fuer Prompt, Bericht und Checkliste. "Schaltgetriebe" statt
 # "Manuell", weil das die Sprache der Inserate ist.
 _ANZEIGE = {AUTOMATIK: "Automatik", MANUELL: "Schaltgetriebe"}
+
+# KCR-10: Die Worte zaehlen nur am WORTANFANG. Ein Teilworttreffer machte aus
+# "Klimaautomatik" eine Automatik, aus "Spannungswandler" einen Wandler und aus
+# "Lichtschalter"/"Einschaltung" ein Schaltgetriebe. Ein Bindestrich vor dem Wort
+# ist kein Wortanfang ("Klima-Automatik", "Fahrlicht-Automatik"), ausser nach einer
+# Gangzahl ("8-Gang-Automatik", "7-Gang-DSG", "8-Stufen-Automatik") oder einem Herstellerbuchstaben.
+# Zusammensetzungen MIT dem Getriebewort vorn bleiben erkannt ("Automatikgetriebe",
+# "Wandlerautomatik", "Doppelkupplungsgetriebe", "Schaltgetriebe").
+_L = "a-zäöüß"
+# Ein einzelner Buchstabe vor dem Bindestrich ist ein Herstellerpraefix ("8-Gang-M-Steptronic").
+_ANFANG = rf"(?:(?<![{_L}\-])|(?<=\d-)|(?<=gang-)|(?<=stufen-)|(?<=(?<![{_L}])[{_L}]-))"
+# Kurze Kuerzel nur als ganzes Wort ("DSG", nicht "...dsg...").
+_KUERZEL = {"dsg", "dkg", "pdk", "cvt", "edc"}
+# "manuell" nur ungebeugt oder vor dem Getriebe: "manuelle Klimaanlage" ist keine Getriebeangabe.
+_MANUELL_ADJ = rf"manuell(?![{_L}])|manuelle[ns]?\s+(?:\d-gang-?\s*)?(?:getriebe|schaltung|gangschaltung|schaltgetriebe)"
+
+
+def _muster(worte: tuple[str, ...]) -> re.Pattern:
+    teile = []
+    for w in worte:
+        if w == "manuell":
+            teile.append(_ANFANG + rf"(?:{_MANUELL_ADJ})")
+        elif w in _KUERZEL:
+            teile.append(rf"(?<![{_L}0-9]){re.escape(w)}(?![{_L}0-9])")
+        else:
+            teile.append(_ANFANG + re.escape(w).replace(r"\ ", r"\s"))
+    return re.compile("|".join(teile))
+
+
+_RX_AUTOMATIK = _muster(AUTOMATIK_WORTE)
+_RX_MANUELL = _muster(MANUELL_WORTE)
+
+
+def hat_automatik_wort(text: str | None) -> bool:
+    return bool(_RX_AUTOMATIK.search(str(text or "").lower()))
+
+
+def hat_manuell_wort(text: str | None) -> bool:
+    return bool(_RX_MANUELL.search(str(text or "").lower()))
 
 
 def normalisiere(wert: object) -> str | None:
@@ -67,9 +108,9 @@ def normalisiere(wert: object) -> str | None:
         return None
     if text in ARTEN:
         return text
-    if any(w in text for w in AUTOMATIK_WORTE):
+    if hat_automatik_wort(text):
         return AUTOMATIK
-    if any(w in text for w in MANUELL_WORTE):
+    if hat_manuell_wort(text):
         return MANUELL
     return None
 
@@ -82,8 +123,8 @@ def aus_text(*texte: str | None) -> str | None:
     passiert nicht hier, sondern sichtbar im Key Finding (app/key_findings.py).
     """
     text = " ".join(str(t or "") for t in texte).lower()
-    auto = any(w in text for w in AUTOMATIK_WORTE)
-    manu = any(w in text for w in MANUELL_WORTE)
+    auto = hat_automatik_wort(text)
+    manu = hat_manuell_wort(text)
     if auto != manu:
         return AUTOMATIK if auto else MANUELL
     return None
@@ -101,9 +142,9 @@ def aus_db(motor_match: dict | None) -> str | None:
     optionen = [str(o).lower() for o in (optionen or [])]
     if not optionen:
         return None
-    if all(any(w in o for w in AUTOMATIK_WORTE) for o in optionen):
+    if all(hat_automatik_wort(o) for o in optionen):
         return AUTOMATIK
-    if all(any(w in o for w in MANUELL_WORTE) for o in optionen):
+    if all(hat_manuell_wort(o) for o in optionen):
         return MANUELL
     return None
 

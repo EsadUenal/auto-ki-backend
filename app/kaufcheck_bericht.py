@@ -388,6 +388,9 @@ def bericht(req, identity, baureihe, motor, insights, actions, reasons, recommen
         lines.append(f"Vorbesitzer laut Inserat: {req.vorbesitzer}.")
     if facts.letzte_wartung:
         lines.append(f"Letzte Wartung laut Inserat {facts.letzte_wartung.anzeige()}. Umfang und Belege prüfen.")
+    # KCR-02/KCR-08: ausdrückliche Bauteilangaben des Inserats, als Angabe.
+    from app import bauteil_angabe
+    lines += [bauteil_angabe.satz(g) for g in bauteil_angabe.gruppen(bauteil_angabe.aus_request(req))]
     if fahrzeugkontext and fahrzeugkontext.facelift_merkmale:
         lines += ["", "Generationsmerkmale aus der Datenbank (keine Ausstattungsaussage über dieses Fahrzeug): "
                   + fahrzeugkontext.facelift_merkmale]
