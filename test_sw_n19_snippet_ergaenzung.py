@@ -155,7 +155,8 @@ check("D4 keine kuenstliche Dokumentenforderung fuer den Rosthinweis",
       not [a for a in (*ka.dokumente.fahrzeugspezifisch, *ka.dokumente.basis) if a.kategorie == "web_schwachstelle"])
 rr = [a for a in fragen if a.kategorie == "rueckruf"]
 check("D5 Rueckrufe getrennt und unveraendert (zwei Fragen, FIN-Pruefung statt behaupteter Betroffenheit)",
-      len(rr) == 2 and all("Ist bekannt, ob dieses Fahrzeug von der Rückrufaktion" in a.titel for a in rr))
+      len(rr) == 2 and all("Wurde anhand der FIN geprüft, ob dieses Fahrzeug von der Rückrufaktion" in a.titel
+                           for a in rr))
 check("D6 Wartung unveraendert vorhanden (Fragen bzw. Sammelpunkt)",
       sum(1 for a in fragen if a.kategorie == "wartung") >= 3
       and any("Weitere ausgewählte Wartungspunkte" in a.aktion for a in fragen if a.kategorie in ("wartung", "basis")))

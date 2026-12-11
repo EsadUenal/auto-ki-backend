@@ -2590,6 +2590,50 @@ def schritt_motor_geltung_af13(conn, apply_):
 SCHRITTE_MOTOR_GELTUNG_AF13 = (schritt_motor_geltung_af13,)
 
 
+# KCR-02: Motorcodes der Variante "Passat B6 2.0 TDI (140 PS)". Die Zeile fuehrte auch
+# BMA, BVE und BWV und gab ihnen damit 103 kW / 140 PS. Beide Teilekataloge nennen fuer
+# den Passat 3C (B6) andere Leistungen:
+#   Lynxauto Water Pump 2018, S. 141 (PASSAT 3C2/3C5): BMA 100 kW (136 PS) 03/05-11/10,
+#     BVE 90 kW (122 PS) 08/05-07/06, BWV 88 kW (120 PS) 11/05-05/07;
+#     BKP und CBAB 103 kW (140 PS) 03/05-11/10.
+#   Magneti Marelli Water Pumps, S. 522 ("Passat VI, Variant, CC"): BMA 100 kW,
+#     BVE 90 kW, BWV 88 kW; BKP/CBAB 103 kW.
+# Aus der Liste entfernt werden nur die drei Codes mit belegt anderer Leistung.
+# BMP (Lynxauto S. 141 PASSAT 3C2/3C5 und Magneti Marelli S. 522, 103 kW, 03/05-05/09)
+# fehlte und wird ergaenzt. CFFB bleibt in der Liste: fuer den B6 weder belegt noch
+# widerlegt (Lynxauto nennt ihn nur bei CC und B7, Magneti Marelli nur in der
+# Sammelgruppe "Passat VI, Variant, CC"). Welche Codes als belegt oder offen
+# erscheinen, entscheidet zur Laufzeit app/motorcode_belege.py.
+# v2: die nie veroeffentlichten v1-Zwischenstaende ("BKP, CBAB, CFFB" und
+# "BKP, BMP, CBAB") koennen in lokalen Datenbanken stehen und werden mitgezogen.
+MARKER_MOTORCODE_KCR02 = "motorcode_kcr02_passat_b6_v2"
+MOTORCODE_KCR02 = {
+    "volkswagen-passat-b6-2.0-tdi-140ps": (
+        ("BKP, BMA, BVE, BWV, CBAB, CFFB", "BKP, CBAB, CFFB", "BKP, BMP, CBAB"),
+        "BKP, BMP, CBAB, CFFB"),
+}
+
+
+def schritt_motorcode_kcr02(conn, apply_):
+    for vid, (alt, neu) in MOTORCODE_KCR02.items():
+        zeile = conn.execute("select motorcode from motorvariante where variante_id=?", (vid,)).fetchone()
+        if zeile is None:
+            log(f"  [MOTORCODE-KCR02] {vid}: Variante nicht im Bestand — uebersprungen")
+            continue
+        if zeile[0] == neu:
+            log(f"  [MOTORCODE-KCR02] {vid}: Motorcodes bereits {neu!r} (idempotent)")
+            continue
+        if zeile[0] not in alt:
+            raise RuntimeError(f"[MOTORCODE-KCR02] ABBRUCH: {vid} traegt Motorcodes {zeile[0]!r}, erwartet "
+                               f"war einer von {alt!r} — Datensatz wurde zwischenzeitlich geaendert")
+        log(f"  [MOTORCODE-KCR02] {vid}: motorcode {zeile[0]!r} -> {neu!r}")
+        if apply_:
+            conn.execute("update motorvariante set motorcode=? where variante_id=?", (neu, vid))
+
+
+SCHRITTE_MOTORCODE_KCR02 = (schritt_motorcode_kcr02,)
+
+
 # Der Marker traegt eine Version im Namen. Kommen spaeter weitere Datenkorrekturen
 # hinzu, bekommen sie einen EIGENEN Marker und eine eigene Funktion — dieser hier
 # wird nie nachtraeglich veraendert, sonst liefe er auf bereits migrierten
@@ -2664,6 +2708,8 @@ MIGRATIONEN = (
     (MARKER_MOTOR_GELTUNG_GAS1, SCHRITTE_MOTOR_GELTUNG_GAS1),
     # AutoFinder AF-13: belegte Bauzeit und Bezeichnung des Audi A3 8V 1.2 TFSI (105/110 PS).
     (MARKER_MOTOR_GELTUNG_AF13, SCHRITTE_MOTOR_GELTUNG_AF13),
+    # KCR-02: Motorcodes des Passat B6 2.0 TDI (140 PS) — siehe MOTORCODE_KCR02.
+    (MARKER_MOTORCODE_KCR02, SCHRITTE_MOTORCODE_KCR02),
 )
 
 

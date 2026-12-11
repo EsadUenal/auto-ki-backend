@@ -633,7 +633,7 @@ async def run_kaufcheck(req: KaufCheckRequest, retry: bool = False) -> dict:
     # konstruierbar. PFAD B (`completed_no_market`) liefert deshalb exakt dieselben
     # technischen Aktionen wie PFAD A.
     kaufaktionen = build_kaufaktionen(req, baureihe, motor_match, insights,
-                                     laufleistungskontext=laufleistungskontext)
+                                     laufleistungskontext=laufleistungskontext, hu=hu)
     # SW-Diagnose: letzte Stufe der Schwachstellenkette (nur Log, keine Wirkung auf Ergebnis/Ausgabe).
     sw_diagnose_ausgabe(web_recherche, insights, kaufaktionen)
 

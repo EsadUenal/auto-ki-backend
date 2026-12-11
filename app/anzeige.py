@@ -84,6 +84,22 @@ def liste_ohne_wiederholung(*segmente, trenner: str = ", ") -> str:
 
 # ── Feldwerte ────────────────────────────────────────────────────────────────
 
+def motorcode_liste(fe: dict) -> str:
+    """Die Kandidatenliste für WARUM, Fahrzeugkontext und Tabelle (KCR-02).
+    Offene Codes (kein Beleg für diese Variante) stehen nie unter den belegten."""
+    alle = [str(c) for c in (fe.get("possible_values") or [])]
+    offen = [c for c in alle if c in (fe.get("offen_values") or [])]
+    belegt = [c for c in alle if c not in offen]
+    if len(alle) == 1:
+        return (f"möglicher Motorcode, Zuordnung nicht belegt: {alle[0]}" if offen
+                else f"möglicher Motorcode: {alle[0]}")
+    if not offen:
+        return "mögliche Motorcodes: " + ", ".join(belegt)
+    if not belegt:
+        return "mögliche Motorcodes, Zuordnung je Code nicht belegt: " + ", ".join(offen)
+    return (f"mögliche Motorcodes: {', '.join(belegt)}; "
+            f"offen, Zuordnung nicht belegt: {', '.join(offen)}")
+
 def wert(feld: str, value, fe: dict | None = None) -> str:
     """Anzeigeform eines kanonischen Felds, inklusive Mehrdeutigkeit."""
     fe = fe or {}
@@ -91,7 +107,8 @@ def wert(feld: str, value, fe: dict | None = None) -> str:
     moegliche = fe.get("possible_values") or []
     if state == "ambiguous" and moegliche:
         if feld == "engine_code":
-            return "nicht eindeutig (mögliche Motorcodes: " + ", ".join(moegliche) + ")"
+            stand = "nicht bestätigt" if len(moegliche) == 1 else "nicht eindeutig"
+            return f"{stand} ({motorcode_liste(fe)})"
         if feld == "powertrain":
             return ("nicht sicher bestimmbar (möglich: "
                     + ", ".join(_POWERTRAIN.get(p, p) for p in moegliche) + ")")
@@ -160,6 +177,8 @@ def herkunft(fe: dict | None, feld: str | None = None) -> str:
     if state == "ambiguous":
         if fe.get("web_conflict"):
             return "ENFAL-Daten mehrdeutig, Webquellen widersprechen: nur per FIN/Fahrzeugschein klärbar"
+        if feld == "engine_code" and len(fe.get("possible_values") or []) == 1:
+            return "Kandidat aus ENFAL-Daten, nicht der belegte Motor: per FIN/Fahrzeugschein klären"
         return "ENFAL-Daten decken mehrere Varianten ab: per FIN/Fahrzeugschein klären"
     return "nicht sicher bekannt"
 

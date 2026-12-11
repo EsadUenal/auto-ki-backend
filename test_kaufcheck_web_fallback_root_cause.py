@@ -111,8 +111,10 @@ check("B4 Provenance von engine_code ist 'user', nicht stillschweigend verloren"
 # DB-Code hat weiterhin Vorrang, wenn vorhanden.
 _motor_mit_code = {**_motor_c300, "motorcode": "M264-ECHT-DB"}
 _identity_db_code = VehicleIdentity.from_check_context(_baureihe_c300, _motor_mit_code, _req_c300)
-check("B5 vorhandener DB-Code wird NICHT durch Freitext-Kandidat ersetzt",
-      _identity_db_code.engine_code == "M264-ECHT-DB")
+_fe_db = _identity_db_code.field_evidence["engine_code"]
+check("B5 vorhandener DB-Code bleibt als (unbelegter) Kandidat erhalten, der Freitext-Kandidat bestätigt ihn nicht",
+      _fe_db["reference_value"] == "M264-ECHT-DB" and _fe_db["offen_values"] == ["M264-ECHT-DB"]
+      and _fe_db["verification_state"] == "user_only" and not _fe_db["confirmed_by"])
 
 
 # ══════════════════════════════════════════════════════════════════════════════

@@ -231,6 +231,15 @@ _HERSTELLER_PRESSEDOMAINS: dict[str, frozenset[str]] = {
     # (`_fremdmarkt_spannen()`, app/technical_research.py) geprueft, nicht
     # mehr domainweit.
     "global.toyota": frozenset({"toyota", "lexus"}),
+    # KCR-06 (Golf VII 1.4 TSI 125 PS, 2026-12-06): offizieller Newsroom der
+    # Volkswagen AG. Beleg am real abgerufenen Pressetext vom 24.02.2017
+    # ("Update des Bestsellers im Handel - Volkswagen startet Markteinfuehrung
+    # des neuen Golf"): Seitenmetadaten "Der Volkswagen Newsroom ist ein Angebot
+    # der Volkswagen AG fuer Journalisten ...", Publisher "Volkswagen AG",
+    # Medienkontakt Corporate Communications Wolfsburg. Das PSL-Label
+    # "volkswagen-newsroom" entspricht nicht dem Markenlabel, deshalb (wie
+    # "toyota-media.de") die explizite, belegte Zuordnung.
+    "volkswagen-newsroom.com": frozenset({"volkswagen"}),
 }
 
 

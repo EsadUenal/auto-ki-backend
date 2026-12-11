@@ -218,8 +218,10 @@ async def main():
     gemeinsame_invarianten(fzg, r, tx)
     keine_unfallfreiheit(fzg, tx)
     vi = r.vehicle_identity
-    check(fzg, "Motorcode B48B20 (Nutzer B48 präzisiert, Rohwert bleibt)",
-          vi["engine_code"] == "B48B20" and vi["field_evidence"]["engine_code"]["raw_user_value"] == "B48")
+    _ce = vi["field_evidence"]["engine_code"]
+    check(fzg, "Motorcode: Nutzerangabe B48 bleibt, B48B20 nur unbelegter Kandidat (keine ENFAL-Präzisierung)",
+          vi["engine_code"] == "B48" and _ce["raw_user_value"] == "B48" and _ce["verification_state"] == "user_only"
+          and _ce.get("offen_values") == ["B48B20"] and not _ce["confirmed_by"])
     check(fzg, "Hochvolt-/PHEV-Rückruf am Verbrenner entfernt",
           not [i for i in r.insights if i.kategorie == "rueckruf" and re.search(r"hochvolt", i.beschreibung, re.I)])
     check(fzg, "Identität verifiziert -> normale Empfehlung", r.recommendation_state == STATE_NORMAL)

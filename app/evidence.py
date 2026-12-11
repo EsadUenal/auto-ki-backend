@@ -843,7 +843,11 @@ def wende_praesenz_an(insights: list[Insight], identity, req) -> list[Insight]:
             out.append(i)
             continue
         if i.kategorie in ("rueckruf", "web_rueckruf"):
-            text = " ".join(filter(None, [i.kurztitel, i.beschreibung.split(" Abhilfe:")[0]]))
+            # KCR-01: ein angehängter Kampagnenumfang-Hinweis ist bereits zentral
+            # ausgewertet (recall_filter); er wird hier nicht ein zweites Mal gelesen.
+            from app.rueckruf_geltungsbereich import HINWEIS_ANFANG
+            amtlich = i.beschreibung.split(" Abhilfe:")[0].split(HINWEIS_ANFANG)[0]
+            text = " ".join(filter(None, [i.kurztitel, amtlich]))
         else:
             text = " ".join(filter(None, [i.bauteil, i.titel.split(":")[0]]))
         state, abh, bez = praesenz(text, identity, ausstattung, freitext)

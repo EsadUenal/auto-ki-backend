@@ -276,6 +276,24 @@ def _finalisiere(findings: list[KeyFinding]) -> list[KeyFinding]:
 
 # ── gemeinsame Regel-Bausteine ───────────────────────────────────────────────
 
+def _rueckruf_geltung(rueckrufe: list[Insight]) -> str:
+    """KCR-01: der Hinweis "N Rückrufe zu prüfen" nannte nur die Mängel. Ohne
+    FIN-Bestätigung muss auch hier stehen, wofür der Rückruf gemeldet ist und
+    dass die Betroffenheit dieses Fahrzeugs offen ist. Bestätigt (nur per FIN,
+    aktuell nie erzeugt) -> kein Vorsatz."""
+    offen = [i for i in rueckrufe if i.applicability != "confirmed_by_vin"]
+    if not offen:
+        return ""
+    if all(i.applicability == "variant_match" for i in offen):
+        wofuer = "Für Fahrzeuge dieser Variante gemeldet"
+    else:
+        einheit = "der Baureihe" if all(i.rueckruf_baureihe_bekannt for i in offen) else "dieses Modells"
+        wofuer = (f"Für Teile {einheit} gemeldet"
+                  if all(i.applicability != "variant_match" for i in offen)
+                  else f"Für diese Variante bzw. für Teile {einheit} gemeldet")
+    return f"{wofuer}; ob dieses Fahrzeug betroffen ist, ist offen: "
+
+
 def _rueckruf_findings(insights: list[Insight]) -> list[KeyFinding]:
     """Reliability-Sprint 3 (§27/§28): applicability-Werte umbenannt. "relevant"
     (confirmed_by_vin/variant_match/series_only) heißt jetzt bewusst NICHT mehr
@@ -294,7 +312,7 @@ def _rueckruf_findings(insights: list[Insight]) -> list[KeyFinding]:
         out.append(KeyFinding(
             id="", kategorie="rueckruf", stufe=STUFE_WARNUNG, icon="⚠️",
             titel=f"{n} Rückruf{'e' if n != 1 else ''} zu prüfen",
-            beschreibung=titel_liste,
+            beschreibung=_rueckruf_geltung(zu_pruefen) + titel_liste,
             aktion=HINWEIS_FIN,
             evidence_ids=[i.id for i in zu_pruefen],
             prioritaet=_P_RUECKRUF,
@@ -441,6 +459,21 @@ def _identitaets_finding(fehlende_angabe: str | None, web_belegt: bool = False,
         prioritaet=_P_IDENTITAET)
 
 
+def _motor_abdeckung_geprueft(motor_match: dict, baureihe: dict | None) -> bool:
+    """True, wenn mindestens ein Wartungspunkt der Motorvariante GEPRÜFT ist.
+
+    KCR-03 (Passat B6 2.0 TDI): "Keine schweren bekannten Motorprobleme gefunden"
+    erschien als Vorteil, obwohl der einzige Beleg der redaktionellen Abdeckung,
+    der Zahnriemen-Eintrag, ein ungeprüfter DB-Eintrag war (trust=unverified_db,
+    Datenqualität niedrig). Die Abwesenheit von Problemen in einer ungeprüften
+    Datenbasis ist keine Entwarnung. Maßgeblich ist dieselbe Trust-Entscheidung
+    wie für die Wartungs-Evidence (app/evidence.py::_trust_des_fakts).
+    """
+    from app.evidence import TRUST_VERIFIED, _trust_des_fakts
+    return any(isinstance(w, dict) and _trust_des_fakts(w, baureihe, "wartung") == TRUST_VERIFIED
+               for w in motor_match.get("kritische_wartung") or [])
+
+
 def build_key_findings_kauf(req, baureihe: dict | None, motor_match: dict | None,
                             insights: list[Insight],
                             price_assessment: PriceAssessment | None = None,
@@ -536,7 +569,7 @@ def build_key_findings_kauf(req, baureihe: dict | None, motor_match: dict | None
             beschreibung=namen,
             aktion="Bei der Besichtigung gezielt prüfen.",
             evidence_ids=[i.id for i in schwach_hoch], prioritaet=_P_SCHWACH_HOCH))
-    elif motor_match and not motorprobleme and motor_match.get("kritische_wartung"):
+    elif motor_match and not motorprobleme and _motor_abdeckung_geprueft(motor_match, baureihe):
         # NUR wenn die Motorvariante eindeutig erkannt wurde UND für sie tatsächlich
         # motor-spezifische Daten geprüft vorliegen (hier: kritische_wartung als
         # Beleg editorieller Abdeckung) UND keine schwere Motor-Schwachstelle

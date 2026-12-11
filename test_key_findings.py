@@ -147,9 +147,15 @@ def motorproblem(iid, titel):
     return Insight(id=iid, kategorie="motorproblem", titel=titel, beschreibung="…", confidence="mittel")
 
 
+# KCR-03: "Motor-Daten vorhanden" heißt GEPRÜFTE Motor-Daten. Ein ungeprüfter
+# Wartungseintrag belegt keine redaktionelle Abdeckung (siehe H2-3b).
 MOTOR_MIT_DATEN = {"bezeichnung": "320d", "kraftstoff": "Diesel", "leistung_ps": 190,
-                   "kritische_wartung": [{"bauteil": "Steuerkette", "intervall": "—"}],
+                   "kritische_wartung": [{"bauteil": "Steuerkette", "intervall": "—",
+                                          "_trust": "verified"}],
                    "schwachstellen_motor": []}
+MOTOR_UNGEPRUEFT = {"bezeichnung": "320d", "kraftstoff": "Diesel", "leistung_ps": 190,
+                    "kritische_wartung": [{"bauteil": "Steuerkette", "intervall": "—"}],
+                    "schwachstellen_motor": []}
 MOTOR_OHNE_DATEN = {"bezeichnung": "320d", "kraftstoff": "Diesel", "leistung_ps": 190}  # keine Motor-Daten
 
 # H2-3: keine schwere Motor-Schwachstelle + vorhandene Motor-Daten -> positives Finding
@@ -160,6 +166,11 @@ check("H2-3: Motor-Daten vorhanden & keine schwere Schwachstelle -> 'Keine schwe
 check("H2-3: Formulierung zurückhaltend (nicht 'unauffällig'/'keine Probleme')",
       bool(vH3) and "unauffällig" not in vH3[0].titel.lower()
       and "bedeutet nicht" in (vH3[0].beschreibung.lower()))
+
+# H2-3b (KCR-03): nur UNGEPRÜFTE Motor-Daten -> KEIN positives Motor-Finding
+fH3b = build_key_findings_kauf(REQ_BMW, BAUREIHE_BMW, MOTOR_UNGEPRUEFT, [])
+check("H2-3b: ungeprüfter Wartungseintrag -> KEIN 'Keine schweren bekannten Motorprobleme'",
+      not [f for f in fH3b if f.kategorie == "vorteil" and "motorprobleme" in f.titel.lower()])
 
 # H2-4: KEINE Motor-Daten -> KEIN positives Motor-Finding ("keine Daten" != "unauffällig")
 fH4 = build_key_findings_kauf(REQ_BMW, BAUREIHE_BMW, MOTOR_OHNE_DATEN, [])

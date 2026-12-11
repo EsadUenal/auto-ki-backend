@@ -34,7 +34,8 @@ from app.config import (
     GEMINI_MAX_INPUT_CHARS, GEMINI_CHAT_HISTORY_RESERVE_CHARS,
     CHAT_MAX_KONTEXT_FAHRZEUGE,
 )
-from app.database import get_baureihe, search_baureihen, get_alle_baureihen_kurz, get_alle_motorvarianten_kurz
+from app import motorcode_belege
+from app.database import get_baureihe, get_conn, search_baureihen, get_alle_baureihen_kurz, get_alle_motorvarianten_kurz
 from app.gemini_retry import with_retry, GeminiFehlgeschlagen, KI_UEBERLASTET_NACHRICHT
 from app.recall_filter import gefilterte_rueckrufe, _baujahr_passt
 from app.motor_applicability import gefilterte_schwachstellen, _norm_kraftstoff
@@ -169,6 +170,32 @@ def warmup_chroma() -> None:
         print(f"[CHROMA] Warmup fehlgeschlagen (nicht kritisch): {exc}", flush=True)
 
 
+def _motorcodes_bewertet(dokument: str, meta: dict | None) -> str:
+    """KCR-02: Indextexte tragen die ungefilterte Codeliste ("Motorproblem (A, B): …").
+    Beim LESEN gilt dieselbe Regel wie überall; ein Neuaufbau des Index ist nicht nötig.
+    Findet sich zur gespeicherten Liste keine Variante (veralteter Index), werden keine
+    Codes weitergegeben."""
+    roh = (meta or {}).get("motorcode")
+    kopf = f"Motorproblem ({roh}): "
+    if not roh or not dokument.startswith(kopf):
+        return dokument
+    with get_conn() as conn:
+        zeilen = [dict(z) for z in conn.execute(
+            "SELECT baureihe_id, motorcode, leistung_ps FROM motorvariante "
+            "WHERE baureihe_id=? AND motorcode=?", ((meta or {}).get("baureihe_id"), roh))]
+    if not zeilen:
+        label = "Motorcodes nicht zugeordnet"
+    else:
+        # Mehrere Varianten mit derselben Liste: nur Einigkeit sortiert aus oder belegt.
+        bewertet = [motorcode_belege.der_zeile(z) for z in zeilen]
+        alle = [*bewertet[0].belegt, *bewertet[0].offen, *bewertet[0].widerlegt]
+        weg = [c for c in alle if all(c in b.widerlegt for b in bewertet)]
+        belegt = [c for c in alle if all(c in b.belegt for b in bewertet)]
+        offen = [c for c in alle if c not in weg and c not in belegt]
+        label = motorcode_belege.text(motorcode_belege.Bewertung(tuple(belegt), tuple(offen), tuple(weg)))
+    return f"Motorproblem ({label}): " + dokument[len(kopf):]
+
+
 def _vector_search(query: str, baureihe_ids: list[str], n: int = 3) -> list[str]:
     """Sucht passende Fließtexte in ChromaDB. n=3 pro Collection (6 total)."""
     results = []
@@ -181,7 +208,9 @@ def _vector_search(query: str, baureihe_ids: list[str], n: int = 3) -> list[str]
             if where:
                 kwargs["where"] = where
             hits = col.query(**kwargs)
-            results.extend(hits["documents"][0])
+            docs = hits["documents"][0]
+            metas = (hits.get("metadatas") or [[]])[0] or [None] * len(docs)
+            results.extend(_motorcodes_bewertet(d, m) for d, m in zip(docs, metas))
         except Exception:
             pass
 
@@ -446,7 +475,8 @@ def _sql_context(baureihe_ids: list[str], fuel_hint_text: str | None = None,
                                if gasart else m['kraftstoff'])
             motor_lines = [
                 f"  Variante: {m['bezeichnung']} ({m['variante_id']})",
-                f"    Motorcode: {m['motorcode']}  |  Kraftstoff: {kraftstoff_text}",
+                f"    {motorcode_belege.text(motorcode_belege.der_zeile(m, data['id']))}",
+                f"    Kraftstoff: {kraftstoff_text}",
                 f"    Leistung: {m['leistung_ps']} PS / {m['leistung_kw']} kW",
                 f"    Drehmoment: {m['drehmoment_nm']} Nm",
                 f"    Getriebe: {', '.join(m['getriebe'])}  |  Antrieb: {m['antrieb']}",

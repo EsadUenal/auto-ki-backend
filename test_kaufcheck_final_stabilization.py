@@ -110,9 +110,19 @@ check("A1 Nutzer+DB gleich -> Primärquelle Nutzer, DB bestätigt (Kraftstoff)",
 for feld in ("horsepower", "transmission", "drivetrain", "make", "model", "year"):
     check(f"A2 Nutzerangabe '{feld}' bleibt Primärquelle",
           fe[feld]["primary_source"] == "user" and "enfal" in fe[feld]["confirmed_by"])
-check("A3 DB präzisiert Motorcode, Rohangabe bleibt erhalten",
-      i_a.engine_code == "QX12B20" and fe["engine_code"]["raw_user_value"] == "QX12"
-      and fe["engine_code"]["verification_state"] == "user_refined")
+# KCR-02: ein Datensatz-Code ohne Beleg für diese Variante präzisiert nichts.
+check("A3 unbelegter DB-Code präzisiert nicht: Nutzerangabe bleibt, DB-Code nur offener Kandidat",
+      i_a.engine_code == "QX12" and fe["engine_code"]["raw_user_value"] == "QX12"
+      and fe["engine_code"]["verification_state"] == "user_only" and not fe["engine_code"]["confirmed_by"]
+      and fe["engine_code"]["offen_values"] == ["QX12B20"] and fe["engine_code"]["reference_value"] == "QX12B20")
+from app import motorcode_belege as _mb  # noqa: E402
+_echt_belege = _mb.BELEGE
+_mb.BELEGE = _echt_belege + (_mb.Beleg("testmarke-alpha-t1", ("QX12B20",), 110, "TEST"),)
+_i_a_belegt = ident(b_a, m_a, r_a)
+_mb.BELEGE = _echt_belege
+check("A3b mit Beleg für diese Variante präzisiert der DB-Code weiterhin (Rohangabe bleibt)",
+      _i_a_belegt.engine_code == "QX12B20" and _i_a_belegt.field_evidence["engine_code"]["raw_user_value"] == "QX12"
+      and _i_a_belegt.field_evidence["engine_code"]["verification_state"] == "user_refined")
 check("A4 Legacy-Status unterscheidet bestätigt von reiner Referenz",
       fe["fuel"]["status"] == "confirmed" and fe["generation"]["status"] == "identified")
 zeile = feldzeile("Kraftstoff", "fuel", i_a.fuel, fe["fuel"])
@@ -297,8 +307,14 @@ check("E2 Anzeige-Motorname trägt keinen Mild-Hybrid-Zusatz, solange unsicher",
       "Hybrid" not in (i_e.engine_name or ""))
 m_single = motor("e-2", "2.0 MH", "DD40", "Mild-Hybrid", 190)
 i_e2 = ident(baureihe([m_single]), m_single, req(kraftstoff="Benzin", leistung_ps=190, motor="DD40"))
-check("E3 MHEV nur mit genau einem, vom Nutzer genannten Motorcode plausibel",
-      i_e2.powertrain == "MHEV")
+check("E3 ein unbelegter Einzelcode löst die Mehrdeutigkeit nicht auf (KCR-02)",
+      i_e2.powertrain is None and i_e2.field_evidence["powertrain"]["verification_state"] == "ambiguous")
+_echt_belege = _mb.BELEGE
+_mb.BELEGE = _echt_belege + (_mb.Beleg("testmarke-alpha-t1", ("DD40",), 140, "TEST"),)
+_i_e2b = ident(baureihe([m_single]), m_single, req(kraftstoff="Benzin", leistung_ps=190, motor="DD40"))
+_mb.BELEGE = _echt_belege
+check("E3b MHEV nur mit genau einem, vom Nutzer genannten UND belegten Motorcode plausibel",
+      _i_e2b.powertrain == "MHEV")
 m_ice = motor("e-3", "2.0 ICE", "EEE5", "Benzin", 190)
 m_mh = motor("e-4", "2.0 MH", "FFF6", "Mild-Hybrid", 190)
 i_e3 = ident(baureihe([m_ice, m_mh]), m_ice, req(kraftstoff="Benzin", leistung_ps=190))

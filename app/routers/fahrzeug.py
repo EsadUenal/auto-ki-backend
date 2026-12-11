@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request, HTTPException, status
 from app.models import FahrzeugRequest, FehlerResponse
+from app import motorcode_belege
 from app.database import get_baureihe
 from app.auth import verify_api_key
 from app.utf8 import UTF8JSONResponse
@@ -40,4 +41,10 @@ def fahrzeug_endpunkt(body: FahrzeugRequest, request: Request):
     # Interne Liste gesperrter (unbelegter) Rueckrufe — nur fuer den Bericht-
     # Validator gedacht, nie fuer die Auslieferung.
     data.pop("rueckrufe_gesperrt", None)
+    # KCR-02: nachweislich unpassende Codes werden nicht weitergegeben; offene sind benannt.
+    for motor in data.get("motoren") or []:
+        bewertung = motorcode_belege.der_zeile(motor, data.get("id"))
+        codes = motorcode_belege.kandidaten(motor, data.get("id"))
+        motor["motorcode"] = ", ".join(codes) or None
+        motor["motorcode_offen"] = list(bewertung.offen)
     return data

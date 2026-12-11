@@ -825,11 +825,13 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
         fe = ((getattr(identity, "field_evidence", None) or {}).get("engine_code") or {}) if identity else {}
         eigener = _bekannt(identity, "engine_code")
         moegliche = fe.get("possible_values") or ([eigener] if eigener else [])
+        # KCR-02: die Aussortierung für die Anzeige schließt keinen Rückruf zusätzlich aus.
+        moegliche = list(moegliche) + list(fe.get("widerlegt_values") or [])
         if not moegliche:
             offen.append("Motorcode")
         elif not any(_code_passt(mc, c) for mc in moegliche for c in codes):
             return RECALL_NOT_APPLICABLE, (f"Rückruf nennt Motorcode(s) {', '.join(sorted(codes))}; "
-                                           f"das Fahrzeug: {', '.join(moegliche)}")
+                                           f"das Fahrzeug: {', '.join(c for c in moegliche if c not in (fe.get('widerlegt_values') or []))}")
         elif eigener and any(_code_passt(eigener, c) for c in codes):
             passt_explizit.append("Motorcode")
         else:
@@ -946,6 +948,53 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
 
 def rueckruf_applicability(r: dict, passt: bool | None, kba: str, motor_match: dict | None,
                            marke: str | None = None, identity=None):
+    """Applicability (siehe `_rueckruf_applicability_basis`) plus belegter
+    Kampagnen-Geltungsbereich (KCR-01, `app/rueckruf_geltungsbereich.py`).
+
+    Viele KBA-Datensätze nennen keine Eingrenzung ("N/A"), obwohl der Hersteller
+    die Aktion veröffentlicht auf eine Variante begrenzt. Ist ein solcher
+    Geltungsbereich belegt hinterlegt, wird er hier generisch ausgewertet:
+      * am Fahrzeug belegter Widerspruch           -> "incompatible" (fällt aus
+        jeder fahrzeugbezogenen Ausgabe, wie jeder andere Variantenwiderspruch)
+      * nichts passt, auch nicht laut Angabe       -> "unclear" (offen)
+      * mind. eine passt (belegt oder laut Angabe) -> Stufe der Basis bleibt
+        (nie angehoben: offene Bedingungen, z. B. das nie aus dem Baujahr
+        abgeleitete Modelljahr, verhindern jede Variantenbestätigung)
+    Der Hinweis nennt Herkunft, passende und offene Bedingungen. Nur mit
+    kanonischer Identität (KaufCheck); ohne sie unverändert."""
+    basis = _rueckruf_applicability_basis(r, passt, kba, motor_match, marke=marke, identity=identity)
+    if identity is None or basis[0] == "incompatible":
+        return basis
+    from app import rueckruf_geltungsbereich as _gb
+    g = _gb.fuer_rueckruf(r, marke)
+    if g is None:
+        return basis
+    p = _gb.pruefe(g, identity)
+    herkunft = _gb.herkunft_satz(g)
+    if p.widerspruch:
+        grund = "; ".join(f"{d}: {p.details[d]}" for d in p.widerspruch)
+        return ("incompatible", "hoch",
+                f"Betrifft laut Herstellerangabe nicht dieses Fahrzeug. {herkunft}",
+                f"Nicht zutreffend: {herkunft} Fahrzeug: {grund}.")
+    offen = "; ".join(f"{d} ({p.details[d]})" for d in p.offen)
+    if not p.passt and not p.laut_angabe:
+        return ("unclear", "niedrig",
+                f"Betroffenheit unklar: der Rückruf betrifft bestimmte Varianten. {_HINWEIS_FIN}",
+                f"{herkunft} Nicht belastbar prüfbar: {offen}.")
+    applicability, confidence, einfluss, hinweis = basis
+    zusatz = herkunft
+    if p.passt:
+        zusatz += f" Passt: {', '.join(p.passt)}."
+    if p.laut_angabe:
+        zusatz += f" Laut Angabe passend, am Fahrzeug nicht bestätigt: {', '.join(p.laut_angabe)}."
+    rest = "; ".join(f"{d} ({p.details[d]})" for d in p.offen if d not in p.laut_angabe)
+    if rest:
+        zusatz += f" Offen: {rest}."
+    return (applicability, confidence, einfluss, f"{hinweis} {zusatz}".strip() if hinweis else zusatz)
+
+
+def _rueckruf_applicability_basis(r: dict, passt: bool | None, kba: str, motor_match: dict | None,
+                                  marke: str | None = None, identity=None):
     """Bestimmt, WIE SICHER ein Rückruf GENAU DIESES Fahrzeug betrifft.
 
     Rückgabe: (applicability, confidence, einfluss, variant_hinweis)

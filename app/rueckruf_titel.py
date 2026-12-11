@@ -47,7 +47,7 @@ _BAUTEILE = (
     "abgasrückführung", "agr", "katalysator", "partikelfilter", "auspuff",
     "getriebe", "kupplung", "antriebswelle", "kardanwelle", "differenzial",
     "scheinwerfer", "leuchte", "blinker", "scheibenwischer", "wischer",
-    "tür", "motorhaube", "heckklappe", "schiebedach", "fenster", "spiegel",
+    "tür", "kindersicherung", "motorhaube", "heckklappe", "schiebedach", "fenster", "spiegel",
     "stoßfänger", "anhängerkupplung", "tankband", "federbein", "feder", "stoßdämpfer",
     "notruf", "ecall", "kamera", "kombiinstrument", "tempomat",
     "esp", "abs", "stabilitätsprogramm", "heizer", "heizung", "waschdüse", "zündung",
@@ -68,6 +68,15 @@ _FOLGEN: tuple[tuple[str, str], ...] = (
     (r"rückhaltewirkung|schutzwirkung", "eingeschränkte Schutzwirkung"),
     (r"ausfall|fällt .{0,15}aus|funktionsstörung|funktioniert nicht", "möglicher Ausfall"),
     (r"blockier", "kann blockieren"),
+    # KCR-04: "... Kindersicherung durch Erschütterungen selbstständig deaktiviert"
+    # fiel mangels Bauteil und Folge auf "Sicherheitsrelevanter Rückruf".
+    # Nur die SELBSTTÄTIGE Deaktivierung ("sich ... deaktiviert", "selbstständig
+    # deaktiviert"); "lässt sich nicht deaktivieren" oder eine bloße
+    # "Deaktivierung von ..." meinen etwas anderes und bleiben unberührt.
+    (r"selbst(?:st)?[äa]ndig\w*\s+(?:\w+\s+){0,3}deaktivier"
+     r"|selbst(?:st)?[äa]ndige\s+deaktivierung"
+     r"|\bsich\s+(?:(?!nicht\b|kein)\w+\s+){0,6}deaktivier",
+     "kann sich selbsttätig deaktivieren"),
     (r"bremsweg|bremswirkung|bremsleistung|bremskraft", "verminderte Bremswirkung"),
     (r"verletzung", "Verletzungsgefahr"),
     (r"unsicher\w* fahrzust", "unsichere Fahrzustände"),

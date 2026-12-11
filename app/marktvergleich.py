@@ -33,6 +33,7 @@ import re
 import statistics
 from urllib.parse import urlparse
 
+from app import motorcode_belege
 from app.market_card_segmenter import segmentiere
 from app.models import Marktanalyse, Preisbeobachtung
 from app.marken import marke_tokens as _marken_schreibvarianten
@@ -1935,7 +1936,7 @@ def baue_ziel(baureihe: dict | None, motor_match: dict | None, req,
     # das die alleinige Ursache für "Motorisierung auf der Karte nicht belegt" auf
     # 100 % der Karten und am Ende für research_failed. Er wird deshalb GETRENNT
     # geführt und wirkt nur noch bestätigend.
-    motorcode_tokens = _motor_tokens((motor_match or {}).get("motorcode") or "")
+    motorcode_tokens = _motor_tokens(" ".join(motorcode_belege.kandidaten(motor_match)))
     # §Trust/§9: Woher stammt die Zielmotorisierung? Eine Nutzerangabe ("320d")
     # ist DIREKTE Evidenz und trägt harte Entscheidungen unabhängig vom DB-Zustand.
     # Nur echte Verkaufsbezeichnungen zählen als Nutzer-Motorevidenz — "3er" ist

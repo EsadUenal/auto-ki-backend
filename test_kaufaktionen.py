@@ -305,7 +305,8 @@ br_e2 = baureihe(rueckrufe=[{"datum": "2019-01", "betroffene_baujahre": "Alle",
 ka_e2, ins_e2 = aktionen(Req(baujahr=2020), br_e2)
 frage_e2 = [x for x in ka_e2.verkaeuferfragen.fahrzeugspezifisch if x.kategorie == "rueckruf"][0]
 check("E9 ohne Variantentreffer bleibt die Frage offen formuliert",
-      "ist bekannt, ob" in frage_e2.titel.lower())
+      "wurde anhand der fin geprüft, ob" in frage_e2.titel.lower()
+      and "ob dieses fahrzeug betroffen ist, ist offen" in frage_e2.aktion.lower())
 check("E10 Applicability der Insights unverändert konservativ",
       all(i.applicability != "confirmed_by_vin" for i in ins_e2 if i.kategorie == "rueckruf"))
 

@@ -88,11 +88,21 @@ def datenbasis(baureihe, insights, belege, *, identity=None, markt_verfuegbar: b
                              markt_verfuegbar=markt_verfuegbar)["labels"]
 
 
+def _ohne_widerlegte_codes(diagnose: dict) -> dict:
+    """KCR-02: nachweislich unpassende Motorcodes gehen auch nicht als Metadaten ans Modell."""
+    felder = diagnose.get("field_evidence") or {}
+    code = felder.get("engine_code") or {}
+    if "widerlegt_values" not in code:
+        return diagnose
+    code = {k: v for k, v in code.items() if k != "widerlegt_values"}
+    return {**diagnose, "field_evidence": {**felder, "engine_code": code}}
+
+
 def kontext(identity, req, insights) -> str:
     """The only vehicle/risk context sent to the presentation LLM."""
     fakten = aus_request(req)
     return "KANONISCHER FAHRZEUG- UND RISIKOKONTEXT\n" + json.dumps({
-        "vehicle_identity": identity.as_diagnose(),
+        "vehicle_identity": _ohne_widerlegte_codes(identity.as_diagnose()),
         "equipment_provided": list(req.ausstattung),
         "accident_status": fakten.unfall,
         "tuning_status": tuning_status(req),

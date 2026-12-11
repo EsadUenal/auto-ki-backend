@@ -204,7 +204,11 @@ _BONUS_SICHERHEIT = 40       # Bauteil mit unmittelbarer Sicherheitsrelevanz
 # die Reihenfolge seines ursprünglichen Rangs.
 def _rang_bedingt(rang: int) -> int:
     return _R_BASIS + 1 + rang // 20
-_BONUS_KOSTEN     = 20       # Reparaturkosten aus der DB bekannt
+# KCR-05: Der frühere `_BONUS_KOSTEN` (+20, sobald `kosten_ca` einen Betrag trug)
+# hob z. B. einen ungeprüften Thermostatgehäuse-Hinweis allein wegen "ca. 300 €"
+# in der Rangfolge an. `kosten_ca` hat weder Quelle noch Trust-Stufe; ein Betrag
+# ohne belegte Kostenbasis geht nicht in die Bewertung ein. Der Kostenhinweis
+# bleibt als gekennzeichnete Anzeige erhalten.
 
 _SCHWELLE_KRITISCH = 850
 _SCHWELLE_HOCH = 560
@@ -1305,7 +1309,7 @@ _BASIS_VERKAEUFER: dict[tuple[str, str], dict[str, str]] = {
 }
 
 
-def _inserat_basistexte(req) -> dict[tuple[str, str], tuple[str | None, str]]:
+def _inserat_basistexte(req, hu=None) -> dict[tuple[str, str], tuple[str | None, str]]:
     """Basis-Punkte, die eine KONKRETE Inseratsangabe schärfen kann.
 
     Dieselbe Bauart wie `_BASIS_GETRIEBE` und `_BASIS_VERKAEUFER`, nur hängt der
@@ -1336,7 +1340,7 @@ def _inserat_basistexte(req) -> dict[tuple[str, str], tuple[str | None, str]]:
     app/bekannte_fakten.py: Titel und Text des Katalogpunkts werden geschärft,
     unabhängig davon, ob eine spezifische Aktion das Limit überlebt.
     """
-    return bekannte_fakten_basistexte(bekannte_fakten_aus_request(req))
+    return bekannte_fakten_basistexte(bekannte_fakten_aus_request(req, hu))
 
 
 # Spezifische Verkäuferfragen zu fehlenden Inserat-Angaben, die als Basisfrage bestehen
@@ -1463,7 +1467,7 @@ def _wird_abgedeckt(deckt: tuple[str, ...], belegte_schluessel: set[str]) -> boo
 
 def build_kaufaktionen(req, baureihe: dict | None, motor_match: dict | None,
                        insights: list[Insight],
-                       laufleistungskontext=None) -> Kaufaktionen:
+                       laufleistungskontext=None, hu=None) -> Kaufaktionen:
     """Baut die vier Prüflisten aus Insights + Inserat-Angaben + Basis-Katalog.
 
     Bewusst OHNE Marktanalyse-/Preisparameter (§20): dieses Modul kann strukturell
@@ -1497,12 +1501,12 @@ def build_kaufaktionen(req, baureihe: dict | None, motor_match: dict | None,
     # eingetragenen — ein geprüfter DB-Fakt zum Turbolader gewinnt damit
     # automatisch gegen einen Web-Fakt zum selben Bauteil, ohne Sonderfall.
     _aus_web_evidence(s, insights)
-    _aus_inserat(s, req)
+    _aus_inserat(s, req, hu)
 
     fahrzeug = _fahrzeug_kurzbezeichnung(req, baureihe)
     getriebe = getriebe_art(req, motor_match)
     verkaeufer = verkaeuferart_aus_request(req)
-    inserat_texte = _inserat_basistexte(req)
+    inserat_texte = _inserat_basistexte(req, hu)
     from app.bekannte_fakten import tuning_status
     tuning = tuning_status(req)
     tuning_frage = ()
@@ -1786,8 +1790,7 @@ def _aus_motorproblemen(s: _Sammler, insights: list[Insight], motor_match: dict 
         komp = _komponente(bauteil)
         schluessel = _schluessel(komp, bauteil)
         kosten = _kostenhinweis(satz.get("kosten_ca"))
-        rang = _R_MOTORPROBLEM + (_BONUS_SICHERHEIT if komp and komp["sicherheit"] else 0) \
-            + (_BONUS_KOSTEN if kosten else 0)
+        rang = _R_MOTORPROBLEM + (_BONUS_SICHERHEIT if komp and komp["sicherheit"] else 0)
         # Root-Cause-Closing (Befund E): "Bekanntes Motorproblem" stand an jedem
         # Motorhinweis, auch an ungeprüften ("vorbeugender Wechsel diskutiert").
         # Die Gruppe und der Herkunftssatz folgen jetzt der Beleglage.
@@ -1845,6 +1848,22 @@ _RUECKRUF_PASSEND = ("confirmed_by_vin", "variant_match")
 _TRUST_VERIFIED = "verified"
 
 
+def rueckruf_geltung_satz(i: Insight) -> str:
+    """KCR-01: Geltungsbereich eines nicht per FIN bestaetigten Rueckrufs plus
+    die ausdrueckliche Aussage, dass die Betroffenheit dieses Fahrzeugs offen
+    ist. Folgt der vorhandenen Applicability; "Baureihe" nur mit
+    ENFAL-Katalogeintrag (F6), sonst "dieses Modell"."""
+    einheit = "dieser Baureihe" if i.rueckruf_baureihe_bekannt else "dieses Modells"
+    if i.applicability == "variant_match":
+        return ("Für Fahrzeuge dieser Variante ist eine Rückrufaktion gemeldet. "
+                "Ob genau dieses Fahrzeug betroffen ist, ist offen. ")
+    if i.applicability == "unclear":
+        return (f"Für bestimmte Varianten {einheit} ist eine Rückrufaktion gemeldet; ob sie diese "
+                "Variante umfasst, ist ungeklärt. Ob dieses Fahrzeug betroffen ist, ist offen. ")
+    return (f"Für Teile {einheit} ist eine Rückrufaktion gemeldet. "
+            "Ob dieses Fahrzeug betroffen ist, ist offen. ")
+
+
 def _aus_rueckrufen(s: _Sammler, insights: list[Insight]) -> None:
     """Rückruf -> FIN-Prüfung + Durchführungsnachweis. KEINE Besichtigungsaktion.
 
@@ -1881,21 +1900,24 @@ def _aus_rueckrufen(s: _Sammler, insights: list[Insight]) -> None:
         if status["vehicle_affected"] == "confirmed":
             frage = f"Wurde die Rückrufaktion zu „{mangel}“ bereits durchgeführt?"
             frage_aktion = recall_handlung(status)
+            dok_titel = f"{falls}Rückrufaktion „{mangel}“: Durchführungsnachweis"
+            dok_aktion = recall_handlung(status) + kba_zusatz
         else:
-            frage = f"Ist bekannt, ob dieses Fahrzeug von der Rückrufaktion zu „{mangel}“ betroffen ist?"
-            # F6: "Baureihe" nur behaupten, wenn ein ENFAL-Katalogeintrag bekannt
-            # ist. Canonical-only Rückrufe (RC-W6, kein `baureihe_id`) kennen nur
-            # Marke+Nameplate -> "dieses Modell" statt "dieser Baureihe".
-            scope_satz = ("Für Teile dieser Baureihe ist eine Rückrufaktion gemeldet. "
-                         if i.rueckruf_baureihe_bekannt else
-                         "Für dieses Modell ist eine Rückrufaktion gemeldet. ")
-            frage_aktion = scope_satz + recall_handlung(status)
+            # KCR-01: ohne FIN-Bestaetigung ist die Betroffenheit DIESES Fahrzeugs
+            # offen. Die Frage zielt deshalb zuerst auf die FIN-Pruefung; der
+            # Durchfuehrungsnachweis wird nur fuer den Fall bestaetigter
+            # Betroffenheit verlangt (HINWEIS_FIN). Der Geltungssatz folgt der
+            # vorhandenen Applicability-Stufe statt immer "Teile der Baureihe".
+            frage = (f"Wurde anhand der FIN geprüft, ob dieses Fahrzeug von der Rückrufaktion "
+                     f"zu „{mangel}“ betroffen ist?")
+            frage_aktion = rueckruf_geltung_satz(i) + recall_handlung(status)
+            dok_titel = f"{falls}Rückrufaktion „{mangel}“: Betroffenheit über die FIN klären"
+            dok_aktion = rueckruf_geltung_satz(i) + recall_handlung(status) + kba_zusatz
         s.add(VERKAEUFERFRAGEN, schluessel, falls + frage, frage_aktion, rang,
               evidence_ids=[i.id], kategorie="rueckruf",
               gruppe="Rückrufaktion")
 
-        s.add(DOKUMENTE, schluessel, f"{falls}Rückrufaktion „{mangel}“",
-              recall_handlung(status) + kba_zusatz,
+        s.add(DOKUMENTE, schluessel, dok_titel, dok_aktion,
               rang, evidence_ids=[i.id], kategorie="rueckruf",
               gruppe="Rückrufaktion")
 
@@ -2172,8 +2194,10 @@ def _aus_web_evidence(s: _Sammler, insights: list[Insight]) -> None:
             from app.fin_hinweis import recall_handlung, recall_status
             handlung = recall_handlung(i.recall_status or recall_status(i.applicability))
             s.add(VERKAEUFERFRAGEN, f"rueckruf-web-{schluessel}",
-                  falls + "Ist bekannt, ob dieses Fahrzeug von der gemeldeten Rückrufaktion betroffen ist?",
-                  "Eine Webrecherche nennt für dieses Modell eine Rückrufaktion. " + handlung,
+                  falls + "Wurde anhand der FIN geprüft, ob dieses Fahrzeug von der gemeldeten "
+                          "Rückrufaktion betroffen ist?",
+                  "Eine Webrecherche nennt für dieses Modell eine Rückrufaktion. "
+                  "Ob dieses Fahrzeug betroffen ist, ist offen. " + handlung,
                   _R_WEB_RUECKRUF, evidence_ids=[i.id], kategorie="web_rueckruf",
                   gruppe="Rückrufaktion")
             s.add(DOKUMENTE, f"rueckruf-web-{schluessel}",
@@ -2554,7 +2578,7 @@ def _aus_laufleistung(s: _Sammler, kontext, insights: list[Insight] | None = Non
 
 # ── 5) Inserat-Angaben (§8 — nur was der Nutzer tatsächlich angegeben hat) ───
 
-def _aus_inserat(s: _Sammler, req) -> None:
+def _aus_inserat(s: _Sammler, req, hu=None) -> None:
     """Dokumenten- und Nachfrage-Aktionen aus den Inserat-Angaben.
 
     Strikte Regel (§8): Es wird NIE behauptet, ein Dokument fehle, wenn die Daten das
@@ -2649,6 +2673,18 @@ def _aus_inserat(s: _Sammler, req) -> None:
               "gilt, bitte im HU-Bericht prüfen: Bericht und Plakette zeigen lassen. Keine der "
               "Angaben ist belegt; die vermerkten Mängel und der Kilometerstand zeigen, was "
               "zuletzt beanstandet wurde.",
+              _R_DOKUMENT_KERN, kategorie="inserat", gruppe="Angaben aus dem Inserat")
+    elif tuev and getattr(hu, "status", None) == "abgelaufen":
+        # KCR-03: ein abgelaufener Termin ist kein "angegebener Termin" zum Ansehen,
+        # sondern ein offener Kaufpunkt (neue HU oder deren Kosten).
+        s.add(DOKUMENTE, "hu-bericht", f"HU abgelaufen ({hu.anzeige}): neue HU vor dem Kauf klären",
+              f"{hu.hinweis} Den letzten Prüfbericht trotzdem zeigen lassen: die dort "
+              "vermerkten Mängel und der Kilometerstand zeigen, was zuletzt beanstandet wurde.",
+              _R_DOKUMENT_KERN, kategorie="inserat", gruppe="Angaben aus dem Inserat")
+    elif tuev and getattr(hu, "status", None) in ("ungewoehnlich_weit", "unlesbar"):
+        s.add(DOKUMENTE, "hu-bericht", f"HU-Termin ({hu.anzeige}) im Fahrzeugschein und Prüfbericht prüfen",
+              f"{hu.hinweis} Die im Prüfbericht vermerkten Mängel und der Kilometerstand "
+              "zeigen, was zuletzt beanstandet wurde.",
               _R_DOKUMENT_KERN, kategorie="inserat", gruppe="Angaben aus dem Inserat")
     elif tuev:
         s.add(DOKUMENTE, "hu-bericht", f"HU-Bericht zum angegebenen Termin ({tuev}) ansehen",

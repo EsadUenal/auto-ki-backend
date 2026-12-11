@@ -111,7 +111,7 @@ def baue_empfehlung_gruende(req, baureihe: dict | None, motor_match: dict | None
                             markt_verfuegbar: bool, preis_label: str | None,
                             hu=None, generation: str | None = None, identity=None,
                             technik_luecke: tuple = ()) -> list[str]:
-    from app.anzeige import fahrzeug_titel, ohne_wiederholung
+    from app.anzeige import fahrzeug_titel, ohne_wiederholung, motorcode_liste
     gruende: list[str] = []
 
     # 1) Identität
@@ -141,8 +141,10 @@ def baue_empfehlung_gruende(req, baureihe: dict | None, motor_match: dict | None
                    if d and ohne_wiederholung(name, d) != name]
         satz = f"ENFAL-Referenzvariante zugeordnet: {name}" + (f" ({', '.join(details)})" if details else "")
         if mehrdeutig:
-            satz += (". Der genaue Motorcode ist nicht eindeutig (mögliche Motorcodes: "
-                     f"{', '.join(code_fe.get('possible_values') or [])})")
+            stand = ("Der Motorcode dieses Fahrzeugs ist nicht bestätigt"
+                     if len(code_fe.get("possible_values") or []) == 1
+                     else "Der genaue Motorcode ist nicht eindeutig")
+            satz += f". {stand} ({motorcode_liste(code_fe)})"
         gruende.append(satz + ".")
     elif baureihe:
         gruende.append("Baureihe erkannt, Motorisierung aber nicht eindeutig: "
@@ -230,6 +232,10 @@ def baue_empfehlung_gruende(req, baureihe: dict | None, motor_match: dict | None
         gruende.append(konflikt_hinweis(_hu_k))
     elif hu is not None and getattr(hu, "status", None) == "plausibel":
         gruende.append(f"HU laut Inserat gültig bis {hu.anzeige}. Prüfbericht ansehen.")
+    elif hu is not None and getattr(hu, "hinweis", None):
+        # KCR-03: abgelaufen / ungewöhnlich weit / unlesbar fehlten in den Gründen
+        # ganz; der Hinweis kommt unverändert aus der deterministischen Bewertung.
+        gruende.append(hu.hinweis)
 
     # 5) Warum "nach Besichtigung"
     detail = unfall_detail(req)

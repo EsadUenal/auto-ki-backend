@@ -20,6 +20,7 @@ from app.config import (
     GEMINI_MAX_INPUT_CHARS,
 )
 from app.provider_control import current_scope
+from app import motorcode_belege
 from app.database import get_baureihe, get_conn, get_alle_baureihen_kurz, get_alle_motorvarianten_kurz
 from app.gemini_retry import with_retry, GeminiFehlgeschlagen
 from app.recall_filter import gefilterte_rueckrufe, _baujahr_passt
@@ -998,7 +999,8 @@ def build_db_context(baureihe: dict | None, motor_match: dict | None, baujahr: i
     motoren = [motor_match] if motor_match else baureihe.get("motoren", [])[:5]
     for m in motoren:
         lines += [
-            f"### Motor: {m.get('bezeichnung','?')} | {m.get('motorcode','?')} | {m.get('kraftstoff','?')}",
+            f"### Motor: {m.get('bezeichnung','?')} | {m.get('kraftstoff','?')}",
+            motorcode_belege.text(motorcode_belege.der_zeile(m, baureihe.get("id"))),
             f"Leistung: {m.get('leistung_ps','?')} PS / {m.get('leistung_kw','?')} kW | Drehmoment: {m.get('drehmoment_nm','?')} Nm",
             f"0–100: {m.get('beschleunigung_0_100','?')} s | Vmax: {m.get('vmax_kmh','?')} km/h",
             f"Verbrauch WLTP: {m.get('verbrauch_wltp') or 'kein WLTP'} l/100km | Real: {m.get('verbrauch_real','?')} l/100km",

@@ -82,6 +82,9 @@ class BekannteFakten:
     kilometerstand: int | None = None
     hu_bis: str | None = None
     hu_konflikt: object | None = None   # app.hu_termin.HuKonflikt
+    # KCR-03: deterministische Bewertung des HU-Termins gegen das Prüfdatum
+    # (app.hu_termin.HuBewertung). Ohne sie bleibt der Text neutral wie bisher.
+    hu_bewertung: object | None = None
     unfall: str = UNKNOWN
     vorbesitzer: int | None = None
     servicehistorie: str | None = None
@@ -100,7 +103,9 @@ def _hu_konflikt(req):
     return konflikt_aus_request(req)
 
 
-def aus_request(req) -> BekannteFakten:
+def aus_request(req, hu=None) -> BekannteFakten:
+    """`hu`: optionale `HuBewertung` desselben Checks (dasselbe Prüfdatum wie
+    Prompt, Empfehlungsgründe und `hu_pruefung`)."""
     km = getattr(req, "kilometerstand", None)
     unfall = unfall_status(req)
     angaben = _ts.fakten_aus_request(req)
@@ -109,6 +114,7 @@ def aus_request(req) -> BekannteFakten:
         kilometerstand=km if isinstance(km, int) else None,
         hu_bis=(getattr(req, "tuev_bis", None) or "").strip() or None,
         hu_konflikt=_hu_konflikt(req),
+        hu_bewertung=hu,
         unfall=unfall,
         vorbesitzer=getattr(req, "vorbesitzer", None),
         servicehistorie=servicehistorie_status(req),
@@ -134,6 +140,35 @@ def wartung_frage(f: BekannteFakten) -> tuple[str, str] | None:
             f"Das Inserat nennt eine letzte Wartung {w.anzeige()}. Offen bleibt der Umfang: "
             f"nach den ausgeführten Arbeiten, der Werkstatt und dem Beleg fragen und beides "
             f"bei der Besichtigung zeigen lassen.")
+
+
+def _hu_status(f: BekannteFakten) -> str | None:
+    return getattr(f.hu_bewertung, "status", None)
+
+
+def hu_frage(f: BekannteFakten) -> tuple[str, str]:
+    """(Frage, Erläuterung) zum angegebenen HU-Termin, nach dem Ergebnis der
+    deterministischen Bewertung (app/hu_termin.py).
+
+    KCR-03 (Passat, HU 07/2026 am 06.12.2026): der Text lautete unabhängig vom
+    Prüfdatum "Laut Inserat läuft die HU bis 07/2026" — bei einer abgelaufenen HU
+    eine falsche Gegenwartsaussage, und der Ablauf kam in der Frage nicht vor.
+    Plausibel oder ohne Bewertung bleibt der bisherige Text.
+    """
+    b = f.hu_bewertung
+    status = _hu_status(f)
+    bericht = ("Den letzten Prüfbericht zeigen lassen: dort stehen auch Mängel, die ohne "
+               "Beanstandung vermerkt wurden.")
+    if status == "abgelaufen":
+        return (f"Die HU ist laut Angabe seit {b.anzeige} abgelaufen: Wird vor dem Kauf eine "
+                f"neue HU gemacht, und was stand im letzten Prüfbericht?",
+                f"{b.hinweis} {bericht}")
+    if status in ("ungewoehnlich_weit", "unlesbar"):
+        return ("Was stand im Prüfbericht der letzten Hauptuntersuchung?",
+                f"{b.hinweis} {bericht}")
+    return ("Was stand im Prüfbericht der letzten Hauptuntersuchung?",
+            f"Laut Inserat läuft die HU bis {f.hu_bis}. Den Bericht zeigen lassen: dort "
+            f"stehen auch Mängel, die ohne Beanstandung vermerkt wurden.")
 
 
 def basistexte(f: BekannteFakten) -> dict[tuple[str, str], tuple[str | None, str]]:
@@ -170,10 +205,7 @@ def basistexte(f: BekannteFakten) -> dict[tuple[str, str], tuple[str | None, str
             f"bitte im HU-Bericht prüfen. Beide sind Angaben, keine ist belegt; Bericht und "
             f"Plakette am Fahrzeug zeigen lassen.")
     elif f.hu_bis:
-        texte[("verkaeuferfragen", "hu")] = (
-            "Was stand im Prüfbericht der letzten Hauptuntersuchung?",
-            f"Laut Inserat läuft die HU bis {f.hu_bis}. Den Bericht zeigen lassen: dort "
-            f"stehen auch Mängel, die ohne Beanstandung vermerkt wurden.")
+        texte[("verkaeuferfragen", "hu")] = hu_frage(f)
 
     if f.unfall == UNFALLFREI and f.unfall_eingeschraenkt:
         texte[("verkaeuferfragen", "unfall")] = (
@@ -275,6 +307,8 @@ def bereinige_bericht(bericht: str, f: BekannteFakten) -> tuple[str, list[str]]:
             if f.hu_konflikt is not None:
                 return (f"Welcher HU-Termin gilt: {f.hu_konflikt.formular} oder "
                         f"{f.hu_konflikt.inserat}? Was steht im Prüfbericht?")
+            if _hu_status(f) == "abgelaufen":
+                return hu_frage(f)[0]
             return (f"Was stand im Prüfbericht der letzten Hauptuntersuchung (HU laut Inserat "
                     f"bis {f.hu_bis})?")
         text = _FRAGE_HU.sub(_hu, text)

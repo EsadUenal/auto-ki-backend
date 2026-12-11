@@ -4054,7 +4054,14 @@ def werte_identitaet_aus(treffer: list[dict], ziel: dict) -> tuple[WebVehicleIde
     if motor and _tokens(motor):
         # Kern der Motorangabe: Bezeichnungen mit Buchstaben UND Ziffern ("316d",
         # "QX12"); sonst markante Wörter (>= 4 Buchstaben, z.B. "skyactiv").
-        toks = _tokens(motor)
+        # KCR-06: die Kern-Tokens stammen aus DERSELBEN, um die Antriebsart-Phrase
+        # bereinigten Angabe, die unten als `kern_text` geprüft wird. Aus der
+        # Rohangabe des Formularfelds "Motor / Antrieb" ("1.5 dCi 115 PS,
+        # Frontantrieb", "1.4 TSI, Frontantrieb") wurde sonst "frontantrieb" zum
+        # einzigen Motorkern -- ein Wort, das kein Motordatenblatt im Hubraumsatz
+        # nennt, sodass die Motorisierung nie belegbar war. Die Antriebsart hat ihr
+        # eigenes Konsensfeld (`drivetrain`).
+        toks = _tokens(_motor_kern_bestaetigt(motor))
         gemischt = {x for x in toks if re.search(r"\d", x) and re.search(r"[a-z]", x)}
         woerter = {x for x in toks if x.isalpha() and len(x) >= 4
                    and x not in ("turbo", "benzin", "diesel", "motor", "biturbo")}

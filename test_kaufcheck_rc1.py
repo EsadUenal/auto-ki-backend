@@ -386,8 +386,10 @@ def test_closing():
           rueckruf_kurztitel("Kurz — amtlich") == "Kurz — amtlich")
 
     print("\n[E/F] Motorcode: konkret bleibt konkret, nichts wird erfunden")
-    check("Replay: angezeigter Code ist der gespeicherte B48B20",
-          any("(B48B20, 258 PS)" in g for g in ERG["empfehlung_gruende"]), str(ERG["empfehlung_gruende"][:1]))
+    check("Replay: der gespeicherte B48B20 erscheint nur als unbelegter Kandidat, nicht als Motorcode",
+          any("(möglicher Motorcode, Zuordnung nicht belegt: B48B20)" in g for g in ERG["empfehlung_gruende"])
+          and not any("(B48B20, 258 PS)" in g for g in ERG["empfehlung_gruende"]),
+          str(ERG["empfehlung_gruende"][:1]))
     check("Replay: keine künstliche Präzisierung auf B48B20B",
           not any("B48B20B" in g for g in ERG["empfehlung_gruende"]))
     br = {"marke": "BMW", "modell": "3er", "generation": "G20"}

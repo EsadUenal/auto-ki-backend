@@ -55,7 +55,12 @@ Aufdecken widersprüchlicher Inserate ist selbst ein Ergebnis.
 import re
 
 # Auslöserwörter: das Thema muss ausdrücklich Wartung sein.
-_AUSLOESER = (r"wartung(?:en)?|inspektion(?:en)?|service|kundendienst|ölwechsel|oelwechsel"
+# KCR-08: "Öl- und Filterwechsel bei 81.000 km" (gekoppelte Schreibweise mit
+# Ergänzungsstrich) und "Ölfilterwechsel" trafen "ölwechsel" nicht; die Angabe
+# ging verloren und der Bericht fragte "Wann war die letzte Wartung?". Erfasst
+# wird nur ein Ausdruck, der mit "Öl" beginnt und auf "wechsel" endet.
+_AUSLOESER = (r"wartung(?:en)?|inspektion(?:en)?|service|kundendienst"
+              r"|(?:ö|oe)l(?:-\s*(?:und|u\.|/|&)\s*[a-zäöüß]*|[a-zäöüß]*)wechsel"
               r"|ölservice|oelservice|durchsicht")
 
 # Kilometerangabe: "72.000 km", "72000km", "72 000 km", "72 tkm", "72.000 Kilometer".

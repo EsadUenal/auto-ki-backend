@@ -355,7 +355,9 @@ class VehicleIdentity:
                                                     else "reference_only")
             if state in ("unknown", "ambiguous"):
                 moegliche = fe.get("possible_values") or []
-                if moegliche and _norm_wert(feld, wert) not in {_norm_wert(feld, x) for x in moegliche}:
+                widerlegt = {_norm_wert(feld, x) for x in fe.get("widerlegt_values") or []}
+                if _norm_wert(feld, wert) in widerlegt or (
+                        moegliche and _norm_wert(feld, wert) not in {_norm_wert(feld, x) for x in moegliche}):
                     # Web behauptet einen Wert AUSSERHALB der möglichen Menge:
                     # als Konflikt vermerken, nichts übernehmen.
                     fe["web_conflict"] = wert
@@ -488,6 +490,7 @@ class VehicleIdentity:
         die Rohangabe bleibt erhalten. Widerspruch -> der Nutzerwert bleibt,
         der Konflikt wird ausgewiesen (nie still überschrieben).
         """
+        from app import motorcode_belege
         from app.car_lookup import _antrieb_aus_text
         from app.getriebe import aus_request, aus_db
         from app.kraftstoff_powertrain import fuel_aus_freitext
@@ -584,7 +587,10 @@ class VehicleIdentity:
 
         # Motorcode (Cluster F): ein DB-Satz mit MEHREREN Codes identifiziert
         # nicht den einen Motor dieses Fahrzeugs.
-        setze("engine_code", *_motorcode_aufloesen(user_code, db_codes, evid_m))
+        # KCR-02: die Leistung der Variante gilt nicht ungeprüft für jeden ihrer Codes.
+        setze("engine_code", *_motorcode_aufloesen(
+            user_code, db_codes, evid_m,
+            motorcode_belege.bewerte(m.get("baureihe_id") or evid_b, db_codes, db_ps)))
 
         # Antriebsart / Elektrifizierung (Cluster D/E).
         pt_wert, pt_eintrag = _powertrain_aufloesen(b, m, req, identity.fuel, user_code)
@@ -857,39 +863,59 @@ def _code_passt(user_code: str | None, db_code: str | None) -> bool:
     return bool(u and d) and (d.startswith(u) or u.startswith(d))
 
 
-def _motorcode_aufloesen(user_code: str | None, db_codes: list[str], evidence) -> tuple[object, dict]:
+def _motorcode_aufloesen(user_code: str | None, db_codes: list[str], evidence,
+                         bewertung=None) -> tuple[object, dict]:
     """Drei Zustände (Cluster F): eindeutig, mehrdeutig ("mögliche Motorcodes"),
     unbekannt. Mehrere Codes werden NIE als die Identität des einen Motors
-    dargestellt."""
+    dargestellt.
+
+    KCR-02: `bewertung` (app/motorcode_belege.bewerte) sortiert widerlegte Codes
+    aus (`widerlegt_values`) und kennzeichnet unbelegte (`offen_values`) — auch bei
+    nur einem Code. Ein Code aus dem Datensatz wird nie von selbst zur Identität
+    (er belegt nicht den Motor dieses Fahrzeugs), und ENFAL bestätigt keinen offenen
+    Code einer Nutzerangabe."""
+    widerlegt = list(bewertung.widerlegt) if bewertung else []
+    gueltig = [c for c in db_codes if c not in widerlegt]
+    offen = [c for c in gueltig if bewertung and c in bewertung.offen]
+
+    referenz = ", ".join(gueltig) or None   # widerlegte Codes sind keine Referenz
+
+    def mit_belegstand(wert, eintrag):
+        if offen:
+            eintrag["offen_values"] = offen
+        if widerlegt:
+            eintrag["widerlegt_values"] = widerlegt
+        return wert, eintrag
+
     if user_code and db_codes:
-        passend = [c for c in db_codes if _code_passt(user_code, c)]
+        passend = [c for c in gueltig if _code_passt(user_code, c)]
+        if len(passend) == 1 and passend[0] in offen:
+            return mit_belegstand(user_code, _feld_eintrag(
+                user_code, primary="user", confidence="niedrig", state="user_only",
+                raw_user=user_code, reference=referenz, evidence=evidence))
         if len(passend) == 1:
             code = passend[0]
             state = ("user_confirmed" if _norm_wert("engine_code", code)
                      == _norm_wert("engine_code", user_code) else "user_refined")
-            return code, _feld_eintrag(code, primary="user", confirmed_by=["enfal"],
-                                       confidence="hoch", state=state, raw_user=user_code,
-                                       reference=", ".join(db_codes), evidence=evidence)
+            return mit_belegstand(code, _feld_eintrag(
+                code, primary="user", confirmed_by=["enfal"], confidence="hoch", state=state,
+                raw_user=user_code, reference=referenz, evidence=evidence))
         if len(passend) > 1:
-            return user_code, _feld_eintrag(user_code, primary="user", confidence="mittel",
-                                            state="user_only", raw_user=user_code,
-                                            reference=", ".join(db_codes), evidence=evidence,
-                                            possible=passend)
-        return user_code, _feld_eintrag(user_code, primary="user", confidence="niedrig",
-                                        state="conflict", raw_user=user_code,
-                                        reference=", ".join(db_codes), evidence=evidence)
+            return mit_belegstand(user_code, _feld_eintrag(
+                user_code, primary="user", confidence="mittel", state="user_only",
+                raw_user=user_code, reference=referenz, evidence=evidence,
+                possible=passend))
+        return mit_belegstand(user_code, _feld_eintrag(
+            user_code, primary="user", confidence="niedrig", state="conflict",
+            raw_user=user_code, reference=referenz, evidence=evidence))
     if user_code:
         return user_code, _feld_eintrag(user_code, primary="user", confidence="niedrig",
                                         state="user_only", raw_user=user_code, evidence=evidence)
-    if len(db_codes) == 1:
-        return db_codes[0], _feld_eintrag(db_codes[0], primary="enfal", confidence="mittel",
-                                          state="reference_only", reference=db_codes[0],
-                                          evidence=evidence)
-    if len(db_codes) > 1:
-        return None, _feld_eintrag(None, confidence="niedrig", state="ambiguous",
-                                   reference=", ".join(db_codes), evidence=evidence,
-                                   possible=db_codes)
-    return None, _feld_eintrag(None)
+    if gueltig:
+        return mit_belegstand(None, _feld_eintrag(
+            None, confidence="niedrig", state="ambiguous", reference=referenz,
+            evidence=evidence, possible=gueltig))
+    return mit_belegstand(None, _feld_eintrag(None))
 
 
 _RE_ELEKTRIFIZIERUNG = re.compile(r"\s*\(?\b(?:mild[\s-]?hybrid|mhev|48\s?v(?:olt)?)\b\)?", re.I)
@@ -970,7 +996,9 @@ def _powertrain_aufloesen(b: dict, m: dict, req, fuel, user_code) -> tuple[objec
         if pt and pt not in moeglich:
             moeglich.append(pt)
     codes = motorcodes(m.get("motorcode"))
-    code_belegt = bool(user_code) and len(codes) == 1 and _code_passt(user_code, codes[0])
+    from app.motorcode_belege import der_zeile
+    code_belegt = (bool(user_code) and len(codes) == 1 and _code_passt(user_code, codes[0])
+                   and codes[0] in der_zeile(m, b.get("id")).belegt)
     if eigen == "MHEV" and not code_belegt and "ICE" not in moeglich:
         moeglich.append("ICE")
     if len(moeglich) > 1:
