@@ -18,7 +18,9 @@ dass er NICHT bewertet wurde.
 """
 from __future__ import annotations
 from collections import Counter
-from app.bekannte_fakten import unfall_detail, unfall_status, UNFALLFREI, UNFALL
+from app.bekannte_fakten import (unfall_detail, unfall_status, UNFALLFREI, UNFALL,
+                                  schadensangabe, schadens_status, _unterlagen_satz,
+                                  je_schaden)
 from app.fin_hinweis import HINWEIS_FIN
 from app.recall_filter import rueckruf_wortlaut
 
@@ -246,7 +248,21 @@ def baue_empfehlung_gruende(req, baureihe: dict | None, motor_match: dict | None
     elif accident == UNFALLFREI:
         gruende.append("Laut Inserat unfallfrei. Diese Angabe vor Ort prüfen und schriftlich festhalten.")
     elif accident == UNFALL:
-        gruende.append("Unfall/Schaden laut Inserat angegeben. Umfang und Reparaturbelege klären.")
+        # B3: derselbe Reparaturstatus wie bei Frage, Unterlagen und Bericht; ohne Reparaturangabe ist er unbekannt.
+        schaden = schadensangabe(req)
+        status = schadens_status(schaden) if schaden else None
+        einzeln = je_schaden(schaden) if schaden else None
+        if einzeln:
+            klaeren = f"{einzeln['angaben']} Zu klären: {einzeln['frage'][0].lower()}{einzeln['frage'][1:]}"
+        elif status == "ausgefuehrt":
+            klaeren = "Umfang der Reparatur klären. " + _unterlagen_satz(schaden)
+        elif status == "offen":
+            klaeren = "Umfang und Reparaturbedarf klären."
+        elif status == "unklar":
+            klaeren = "Umfang klären: was ist repariert, und was ist noch offen?"
+        else:
+            klaeren = "Umfang klären und ob überhaupt repariert wurde."
+        gruende.append("Unfall/Schaden laut Inserat angegeben. " + klaeren)
     else:
         gruende.append("Unfallhistorie nicht vollständig bekannt. Vor Kauf Schäden, "
                        "Nachlackierungen und Reparaturhistorie klären.")

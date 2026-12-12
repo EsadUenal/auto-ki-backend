@@ -443,8 +443,16 @@ check("J4 IDs sind innerhalb eines Bereichs eindeutig",
       len({a.id for a in ka_j.besichtigung.fahrzeugspezifisch}) == len(ka_j.besichtigung.fahrzeugspezifisch))
 check("J5 Besichtigung UND Frage zum selben Bauteil sind KEIN unerwünschtes Duplikat",
       len(agr_bes) == 1 and len(agr_fragen) == 1)
-check("J6 Kostenhinweis der beitragenden Evidence bleibt erhalten",
-      agr_fragen[0].kostenhinweis == "ca. 500–1.500 €")
+# KCR-05 (Live-Runde 11.12.2026): der Betrag 500–1.500 € ist am AGR-VENTIL hinterlegt, nicht am "AGR-System",
+# dessen Titel die Aktion trägt. Die frühere Erwartung (Betrag als `kostenhinweis` der System-Aktion) verlangte
+# genau die Übernahme über den gleichen Namensanfang, die bei "Kühlmittel-Pumpe"/"Kühlmittel-Thermostat" und
+# "Brems-Scheiben"/"Brems-Leitungen" den Betrag dem falschen Bauteil zuschreibt. Geprüft bleiben Betrag,
+# Herkunft (Bauteil und Evidence) und die sichtbare Ausgabe.
+_ventil = [i.id for i in ins_j if "AGR-Ventil" in i.titel]
+check("J6 Kostenhinweis der beitragenden Evidence bleibt erhalten: sichtbar am AGR-Ventil, nicht als Betrag des "
+      "AGR-Systems",
+      "„AGR-Ventil“ (Kostenhinweis: ca. 500–1.500 €)" in agr_fragen[0].aktion
+      and agr_fragen[0].kostenhinweis is None and bool(_ventil) and _ventil[0] in agr_fragen[0].evidence_ids)
 
 # Realfall aus dem Sanity-Lauf (Audi A4 B6): Baureihen-Schwachstelle
 # "Zündspulen (Benziner)" und Motorproblem "Zündspulen" ergaben vor dem

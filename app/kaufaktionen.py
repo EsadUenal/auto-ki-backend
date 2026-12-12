@@ -991,6 +991,9 @@ class _Sammler:
         # welche weiteren Bauteile unter demselben Schlüssel zusammengefallen sind.
         self._erstes_bauteil: dict[tuple[str, str], str] = {}
         self._weitere_bauteile: dict[tuple[str, str], list[str]] = {}
+        # KCR-05 (Live-Runde 11.12., Astra): Kostenangabe eines zusammengefallenen WEITEREN Bauteils. Sie gehört zu
+        # diesem Bauteil ("Thermostatgehäuse"), nicht zur Aktion, deren Titel das erste Bauteil nennt ("Wasserpumpe").
+        self._weitere_kosten: dict[tuple[str, str], dict[str, str]] = {}
         # F2: Position des zugehörigen Wartungs-Insights in der Wartungsauswahl (Reihenfolge der `insights`).
         self._ordnung: dict[tuple[str, str], int] = {}
         # Variante (a): kompakte, konkrete Zeile je Wartungsaktion (Bauteil, Tätigkeit, Intervall, Bedingungen),
@@ -1016,16 +1019,24 @@ class _Sammler:
             if rang > vorhanden.rang:
                 vorhanden.rang = rang
                 vorhanden.prioritaet = _prioritaet(rang)
-            if kostenhinweis and not vorhanden.kostenhinweis:
-                vorhanden.kostenhinweis = kostenhinweis
             # Zwei verschiedene Bauteile derselben Prüfklasse ("Hinterachsträger-
             # Buchse" und "EDC-Dämpfer" -> Fahrwerk) ergeben EINE Aktion. Der Text
             # nannte bisher nur das erste Bauteil, das zweite verschwand still.
             erstes = self._erstes_bauteil.get((bereich, schluessel))
-            if bauteil and erstes and _norm(bauteil) != _norm(erstes):
+            anderes_bauteil = bool(bauteil and erstes and _norm(bauteil) != _norm(erstes))
+            if anderes_bauteil:
                 weitere = self._weitere_bauteile.setdefault((bereich, schluessel), [])
                 if all(_norm(bauteil) != _norm(w) for w in weitere):
                     weitere.append(bauteil)
+                # KCR-05: die Kostenangabe bleibt beim Bauteil, zu dem sie hinterlegt ist. Bisher wurde sie zum
+                # `kostenhinweis` der vorhandenen Aktion -- die Karte "Wasserpumpe" zeigte dann "Kostenhinweis: ca.
+                # 300 €", obwohl der Betrag zum Thermostatgehäuse gehört. Ein gleicher Namensanfang begründet keine
+                # Übernahme ("Kühlmittel-Pumpe"/"Kühlmittel-Thermostat", "Brems-Scheiben"/"Brems-Leitungen" sind
+                # verschiedene Bauteile): der Betrag steht sichtbar beim Bauteil im Zusatz "Gilt auch für".
+                if kostenhinweis:
+                    self._weitere_kosten.setdefault((bereich, schluessel), {}).setdefault(bauteil, kostenhinweis)
+            elif kostenhinweis and not vorhanden.kostenhinweis:
+                vorhanden.kostenhinweis = kostenhinweis
             return
         self._pro_bereich[bereich][schluessel] = Kaufaktion(
             id=f"{_ID_PREFIX[bereich]}-{schluessel}",
@@ -1059,15 +1070,24 @@ class _Sammler:
             start = ende
         return out
 
+    def _gilt_auch(self, bereich: str, schluessel: str) -> str:
+        """Zusatz 'Gilt auch für: „A“, „B“ (Kostenhinweis: ca. 300 €).' -- die Kostenangabe steht am Bauteil, zu dem sie
+        hinterlegt ist (KCR-05). Leer, wenn unter dem Schlüssel nur ein Bauteil liegt."""
+        weitere = self._weitere_bauteile.get((bereich, schluessel))
+        if not weitere:
+            return ""
+        kosten = self._weitere_kosten.get((bereich, schluessel), {})
+        teile = [f"„{w}“" + (f" (Kostenhinweis: {kosten[w]})" if kosten.get(w) else "") for w in weitere]
+        return " Gilt auch für: " + ", ".join(teile) + "."
+
     def liste(self, bereich: str) -> list[Kaufaktion]:
         """Höchste Relevanz zuerst; bei Ranggleichheit ID (§12), Wartungen untereinander nach Auswahl (F2)."""
         aktionen = self._sortiert(bereich)
         out: list[Kaufaktion] = []
         for a in aktionen[:MAX_SPEZIFISCH_PRO_BEREICH]:
-            weitere = self._weitere_bauteile.get((bereich, a.id.split("-", 1)[1]))
-            if weitere:
-                a = a.model_copy(update={"aktion": a.aktion + " Gilt auch für: "
-                                         + ", ".join(f"„{w}“" for w in weitere) + "."})
+            zusatz = self._gilt_auch(bereich, a.id.split("-", 1)[1])
+            if zusatz:
+                a = a.model_copy(update={"aktion": a.aktion + zusatz})
             out.append(a)
         return self._mit_wartungsrest(bereich, out, aktionen[MAX_SPEZIFISCH_PRO_BEREICH:])
 
@@ -1094,9 +1114,8 @@ class _Sammler:
             schluessel = a.id.split("-", 1)[1]
             zeile = self._kompakt.get((bereich, schluessel)) or (
                 f"„{self._erstes_bauteil.get((bereich, schluessel)) or a.titel}“")
-            weitere = self._weitere_bauteile.get((bereich, schluessel))
-            if weitere:       # unter demselben Schlüssel zusammengefallene Bauteile gehen mit dem Punkt nicht verloren
-                zeile += " Gilt auch für: " + ", ".join(f"„{w}“" for w in weitere) + "."
+            # unter demselben Schlüssel zusammengefallene Bauteile gehen mit dem Punkt nicht verloren
+            zeile += self._gilt_auch(bereich, schluessel)
             if zeile not in zeilen:
                 zeilen.append(zeile)
             evidenz += [e for e in a.evidence_ids if e not in evidenz]
@@ -1150,10 +1169,7 @@ class _Sammler:
         for a in self.gekappt(bereich):
             if a.kategorie not in _PROBLEM_KATEGORIEN:
                 continue
-            weitere = self._weitere_bauteile.get((bereich, a.id.split("-", 1)[1]))
-            text = a.aktion
-            if weitere:
-                text += " Gilt auch für: " + ", ".join(f"„{w}“" for w in weitere) + "."
+            text = a.aktion + self._gilt_auch(bereich, a.id.split("-", 1)[1])
             out.append(a.model_copy(update={"typ": TYP_BASIS, "aktion": text,
                                             "evidence_ids": list(a.evidence_ids)}))
         return out
@@ -2629,6 +2645,11 @@ def _aus_inserat(s: _Sammler, req, hu=None) -> None:
     # `servicehistorie_status` liest das neue Feld und bildet die alte Checkbox ab,
     # gespeicherte Checks verhalten sich also unverändert.
     sh = servicehistorie_status(req)
+    # KCR-12: der konkrete Inseratsatz zur Servicehistorie ("Die Wartungsrechnungen ab 2022 liegen vor, frühere
+    # Nachweise fehlen.") wird wörtlich angehängt -- als Angabe, nicht als Nachweis.
+    from app.bekannte_fakten import serviceangabe
+    _sz = serviceangabe(req)
+    zitat = f" Laut Inserat: „{_sz}“" if _sz else ""
     if sh == SH_VOLLSTAENDIG:
         # Kein Risiko-Abzug: "vollständig angegeben" ist eine Behauptung des
         # Inserats. Die Aktion prüft genau diese Behauptung.
@@ -2636,27 +2657,28 @@ def _aus_inserat(s: _Sammler, req, hu=None) -> None:
               "Laut Inserat wird eine vollständige Servicehistorie angegeben. Serviceheft "
               "bzw. digitales Serviceprotokoll durchsehen und auf durchgehende Einträge mit "
               "Stempel, Datum und Kilometerstand achten; die passenden Rechnungen dazu "
-              "zeigen lassen.",
+              "zeigen lassen." + zitat,
               _R_DOKUMENT_STANDARD, kategorie="inserat", gruppe="Angaben aus dem Inserat")
     elif sh == SH_TEILWEISE:
         s.add(DOKUMENTE, "scheckheft", "Fehlende Zeiträume der Servicehistorie klären",
               "Die Servicehistorie ist laut Inserat nur teilweise vorhanden. Vorhandene "
               "Einträge und Rechnungen chronologisch durchgehen und festhalten, welche "
               "Zeiträume und Kilometerstände nicht belegt sind. Diese Lücken vor dem Kauf "
-              "ansprechen.",
+              "ansprechen." + zitat + (" Für die als fehlend genannten Zeiträume nachfragen, ob sich Belege "
+                                       "bei der Werkstatt beschaffen lassen." if zitat else ""),
               _R_DOKUMENT_STANDARD + 20, kategorie="inserat", gruppe="Angaben aus dem Inserat")
     elif sh == SH_UMFANG_UNKLAR:
         s.add(VERKAEUFERFRAGEN, "scheckheft",
               "Welche Serviceunterlagen liegen konkret vor?",
               "Laut Inserat ist eine Servicehistorie vorhanden, ihr Umfang bleibt offen: vor "
               "der Besichtigung erfragen, ob Serviceheft, digitales Serviceprotokoll oder "
-              "einzelne Rechnungen vorliegen, und die Unterlagen vor Ort zeigen lassen.",
+              "einzelne Rechnungen vorliegen, und die Unterlagen vor Ort zeigen lassen." + zitat,
               _R_ANGABE_FEHLT + 30, kategorie="inserat", gruppe="Angaben aus dem Inserat")
     elif sh == SH_NICHT_VORHANDEN:
         s.add(DOKUMENTE, "scheckheft", "Wartung ohne Serviceunterlagen einschätzen",
               "Laut Inserat liegt keine Servicehistorie vor. Damit ist der Wartungsstand "
               "dieses Fahrzeugs nicht nachvollziehbar: nach einzelnen Werkstattrechnungen "
-              "fragen und offene Wartungspunkte im Kaufpreis berücksichtigen.",
+              "fragen und offene Wartungspunkte im Kaufpreis berücksichtigen." + zitat,
               _R_DOKUMENT_STANDARD + 40, kategorie="inserat", gruppe="Angaben aus dem Inserat")
     else:
         s.add(VERKAEUFERFRAGEN, "scheckheft",
@@ -2691,9 +2713,16 @@ def _aus_inserat(s: _Sammler, req, hu=None) -> None:
             s.add(VERKAEUFERFRAGEN, "wartung-inserat", frage, erlaeuterung,
                   _R_ANGABE_FEHLT + 40, kategorie="inserat",
                   gruppe="Angaben aus dem Inserat")
+            fehlt = getattr(wartung, "beleg", None) == "fehlt"
             s.add(DOKUMENTE, "wartung-inserat",
-                  "Beleg zur angegebenen letzten Wartung ansehen",
-                  f"Im Inserat wird eine letzte Wartung {wartung.anzeige()} angegeben. "
+                  "Fehlenden Beleg zur letzten Wartung klären" if fehlt
+                  else "Beleg zur angegebenen letzten Wartung ansehen",
+                  (f"Im Inserat wird eine letzte Wartung {wartung.anzeige_mit_art()} angegeben; laut Inserat fehlt "
+                   f"ein Beleg dazu. Nach einem Eintrag im Serviceheft oder digitalen Serviceprotokoll sehen und "
+                   f"klären, ob sich ein Nachweis bei der Werkstatt beschaffen lässt. Die Angabe allein belegt "
+                   f"nicht, dass die Arbeiten ausgeführt wurden.") if fehlt else
+                  f"Im Inserat wird eine letzte Wartung {wartung.anzeige_mit_art()} angegeben"
+                  f"{', laut Inserat mit vorliegender Rechnung' if getattr(wartung, 'beleg', None) == 'vorhanden' else ''}. "
                   f"Datum, Umfang und Kilometerstand am Beleg nachvollziehen: Rechnung, "
                   f"Serviceheft-Eintrag oder digitales Serviceprotokoll zeigen lassen. "
                   f"Die Angabe allein belegt nicht, dass die Arbeiten ausgeführt wurden.",
@@ -2735,12 +2764,24 @@ def _aus_inserat(s: _Sammler, req, hu=None) -> None:
               "fällige Hauptuntersuchung kann kurzfristig Kosten verursachen.",
               _R_ANGABE_FEHLT + 20, kategorie="inserat", gruppe="Angaben aus dem Inserat")
 
-    from app.bekannte_fakten import unfall_status, UNFALL, UNFALLFREI
+    from app.bekannte_fakten import unfall_status, UNFALL, UNFALLFREI, schadensangabe, _unterlagen_satz, schadens_status, SCHADEN_TEXTE, je_schaden, schadenszitat
     unfall = unfall_status(req)
-    if unfall == UNFALL:
-        s.add(DOKUMENTE, "unfall", "Unfallreparatur dokumentieren lassen",
-              "Das Inserat weist das Fahrzeug als nicht unfallfrei aus. Reparaturrechnungen, "
-              "Schadensumfang und, falls vorhanden, ein Gutachten zeigen lassen.",
+    schaden = schadensangabe(req) if unfall == UNFALL else None
+    if unfall == UNFALL and schaden:
+        # KCR-12: die konkrete Reparaturangabe des Inserats wörtlich, mit gezielter Bitte um die genannten Belege.
+        texte = SCHADEN_TEXTE[schadens_status(schaden)]
+        einzeln = je_schaden(schaden)
+        inhalt = (f"{einzeln['angaben']} {einzeln['nachweise']}" if einzeln
+                  else f"{_unterlagen_satz(schaden)} {texte['grenze']}")
+        s.add(DOKUMENTE, "unfall", texte["dokument"], f"Laut Inserat: „{schadenszitat(schaden)}“ {inhalt}",
+              _R_DOKUMENT_KERN + 40, kategorie="inserat", gruppe="Angaben aus dem Inserat")
+    elif unfall == UNFALL:
+        # B3: ohne Reparaturangabe ist der Status unbekannt -- Reparaturbelege nur bedingt nennen.
+        s.add(DOKUMENTE, "unfall", "Unterlagen zum Schaden zeigen lassen",
+              "Das Inserat weist das Fahrzeug als nicht unfallfrei aus, sagt aber nicht, ob repariert "
+              "wurde. Nach dem Schadensumfang fragen und, falls vorhanden, Fotos, Gutachten oder "
+              "Kostenvoranschlag zeigen lassen. Falls tatsächlich repariert wurde, auch die "
+              "Reparaturrechnung.",
               _R_DOKUMENT_KERN + 40, kategorie="inserat", gruppe="Angaben aus dem Inserat")
     elif unfall == UNFALLFREI:
         s.add(DOKUMENTE, "unfall", "Unfallfreiheit schriftlich festhalten",

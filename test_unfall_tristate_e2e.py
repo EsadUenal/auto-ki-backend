@@ -66,6 +66,8 @@ def verkaeuferfragen_titel(request) -> set[str]:
 
 UNFALLFREI_DOKUMENT = "Unfallfreiheit schriftlich festhalten"
 UNFALL_DOKUMENT = "Unfallreparatur dokumentieren lassen"
+# KCR-12 B3: ohne Angabe zum Reparaturstand darf der Unterlagenpunkt keine Reparatur voraussetzen.
+UNFALL_DOKUMENT_STATUS_UNBEKANNT = "Unterlagen zum Schaden zeigen lassen"
 UNFALL_FRAGE = "Welche Schäden, Nachlackierungen oder Reparaturen gab es?"
 
 
@@ -106,8 +108,8 @@ check("C3 KEINE offene Verkäuferfrage zur Unfallhistorie mehr",
 print("\n=== D) unfallfrei=\"nein\" (Dropdown \"Unfallschaden angegeben\") -> UNFALL-Pfad ===")
 r_d = req(unfallfrei="nein")
 check("D1 unfall_status == UNFALL", unfall_status(r_d) == UNFALL)
-check("D2 Dokumente nennen 'Unfallreparatur dokumentieren lassen'",
-      UNFALL_DOKUMENT in dokumente_titel(r_d))
+check("D2 Dokumente nennen 'Unterlagen zum Schaden zeigen lassen' (Reparaturstand unbekannt)",
+      UNFALL_DOKUMENT_STATUS_UNBEKANNT in dokumente_titel(r_d) and UNFALL_DOKUMENT not in dokumente_titel(r_d))
 
 
 # ══════════════════════════════════════════════════════════════════════════

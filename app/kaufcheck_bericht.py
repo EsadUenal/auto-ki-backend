@@ -387,7 +387,21 @@ def bericht(req, identity, baureihe, motor, insights, actions, reasons, recommen
     if req.vorbesitzer is not None:
         lines.append(f"Vorbesitzer laut Inserat: {req.vorbesitzer}.")
     if facts.letzte_wartung:
-        lines.append(f"Letzte Wartung laut Inserat {facts.letzte_wartung.anzeige()}. Umfang und Belege prüfen.")
+        lines.append(f"Letzte Wartung laut Inserat {facts.letzte_wartung.anzeige_mit_art()}"
+                     f"{ {'vorhanden': ', Rechnung laut Inserat vorhanden', 'fehlt': ', Beleg laut Inserat fehlt'}.get(getattr(facts.letzte_wartung, 'beleg', None), '')}"
+                     f". Umfang und Belege prüfen.")
+    # KCR-12: konkrete Schadens-/Reparatur- und Servicehistorie-Angabe wörtlich, als Angabe.
+    if facts.unfall == "unfall" and facts.schaden_angabe:
+        from app.bekannte_fakten import schadens_status, SCHADEN_TEXTE, je_schaden, schadenszitat
+        einzeln = je_schaden(facts.schaden_angabe)
+        kopf = ("Schäden laut Inserat" if einzeln
+                else SCHADEN_TEXTE[schadens_status(facts.schaden_angabe)]["bericht"])
+        lines.append(f"{kopf}: „{schadenszitat(facts.schaden_angabe)}“ Angabe, kein geprüfter Nachweis; "
+                     f"Unterlagen prüfen.")
+        if einzeln:
+            lines.append(f"Je Schaden: {einzeln['angaben']}")
+    if facts.service_angabe:
+        lines.append(f"Servicehistorie laut Inserat: „{facts.service_angabe}“")
     # KCR-02/KCR-08: ausdrückliche Bauteilangaben des Inserats, als Angabe.
     from app import bauteil_angabe
     lines += [bauteil_angabe.satz(g) for g in bauteil_angabe.gruppen(bauteil_angabe.aus_request(req))]

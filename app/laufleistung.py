@@ -1530,7 +1530,19 @@ def _mit_inseratangabe(hinweise: list, req) -> list:
             _ERLEDIGT_SATZ,
             "ob die Arbeit erledigt wurde, ist durch die Daten nicht belegt; dazu liegt nur die folgende "
             "Angabe des Inserats vor.")
-        out.append(w.model_copy(update={"hinweis": f"{text} {ba.satz(g)}"}))
+        update = {"hinweis": f"{text} {ba.satz(g)}"}
+        # KCR-12 (Live-Runde 11.12., Passat): die Hauptkarte zeigt `intervall_kurz` und `handlung`, nicht den
+        # Hinweistext. Dort stand weiter "Ob die Arbeit gemacht wurde, ist unbekannt." -- die Angabe des Inserats
+        # ("bei 178.000 km gewechselt") war nur in den Details sichtbar. Die Handlungszeile nennt jetzt die Angabe
+        # als Angabe und verlangt den Beleg; keine Fälligkeit, kein "erledigt".
+        if getattr(w, "handlung", None):
+            if g[0].wechsel:
+                update["handlung"] = (f"{ba.satz(g)} Beleg verlangen: Rechnung oder Serviceheft-Eintrag mit Datum, "
+                                      f"Kilometerstand und Umfang.")
+            else:
+                update["handlung"] = (f"{ba.satz(g)} Nachfragen, ob sich ein Beleg beschaffen lässt, etwa bei der "
+                                      f"ausführenden Werkstatt.")
+        out.append(w.model_copy(update=update))
     return out
 
 

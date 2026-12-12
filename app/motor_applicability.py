@@ -227,6 +227,29 @@ def _scope_text(s: dict) -> str:
     return f"{bauteil} {klammern}".strip()
 
 
+# KCR-11 (Live-Runde 11.12., Octavia 2.0 TDI): dieselbe Einschränkung steht in der DB nicht nur in Klammern
+# ("Wasserpumpe (1.2 TSI, 1.4 TSI)"), sondern auch als FOKUSANGABE im Fließtext ("…, insbesondere bei den 1.2 TSI
+# und 1.4 TSI Motoren." / "Betrifft vor allem die 1.2 TSI und 1.4 TSI Motoren."). Bisher wurde nur die Klammerform
+# gelesen; der Hinweis erschien deshalb in einem 2.0-TDI-Check in Risiken, Besichtigung, Probefahrt und
+# Verkäuferfragen.
+#
+# Eine Fokusformel ("insbesondere", "vor allem") ist schwächer als eine Klammer-Einschränkung: sie sagt "vor allem
+# dort", nicht "nur dort". Als vollwertiger Scope gelesen schloss sie in der Seed-Messung auch falsch aus (A3 8P:
+# ZMS "bei Dieselmotoren und leistungsstärkeren Benzinern" verschwand an jedem Benziner; Focus Mk3: "1.0 EcoBoost
+# Motoren und Dieselmotoren" schloss den 1.0 EcoBoost aus). Deshalb gilt für den Fließtext eine ENGERE Regel
+# (`_fokus_widerspruch`): nur ausdrücklich genannte MOTOREN (Hubraum + Familienkürzel, "1.2 TSI") zählen, und
+# ausgeschlossen wird nur, wenn die erkannte Variante weder das Kürzel trägt noch einen der genannten Hubräume hat
+# und das Kürzel die Baureihe tatsächlich teilt. Kraftstoff-, Zylinder- oder Leistungsklassen im Fließtext
+# ("Dieselmotoren", "leistungsstärkere Modelle") schließen nichts aus. Eine beiläufige Erwähnung ("… auch bei
+# Dieselmotoren bekannt") ist keine Fokusformel. Ein Punkt zwischen Ziffern ("1.4") ist kein Satzende.
+_FOKUS = re.compile(
+    r"(?<![A-Za-zÄÖÜäöüß])(?:insbesondere|vor\s+allem|besonders|haupts(?:ä|ae)chlich|vorwiegend|überwiegend"
+    r"|ueberwiegend|nur|ausschlie(?:ß|ss)lich)\s+(?:bei|an|in)\s+((?:[^.;!?]|(?<=\d)\.(?=\d))+)"
+    r"|(?<![A-Za-zÄÖÜäöüß])betrifft\s+(?:vor\s+allem|insbesondere|haupts(?:ä|ae)chlich|vorwiegend|nur"
+    r"|ausschlie(?:ß|ss)lich)\s+((?:[^.;!?]|(?<=\d)\.(?=\d))+)",
+    re.IGNORECASE)
+
+
 def _kraftstoffe(text: str) -> set[str]:
     """Alle explizit genannten Kraftstoffe/Antriebe — normalisiert."""
     out: set[str] = set()
@@ -329,6 +352,70 @@ def _motorcode_widerspruch(kuerzel: list[str], motorcode: str | None) -> bool:
 def schwachstelle_applicability(s: dict, motor_match: dict | None,
                                 baureihe: dict | None, *,
                                 motorcode_widerspruch: bool = False) -> tuple[str, str]:
+    """Betrifft diese Baureihen-Schwachstelle die erkannte Motorisierung? (siehe `_scope_applicability`)
+
+    Zusätzlich zur Klammer-/Bauteil-Einschränkung prüft KCR-11 die engere Fließtext-Fokusregel
+    (`_fokus_widerspruch`) -- aber nur, wo die Klammerprüfung KEINE positive Zugehörigkeit belegt hat."""
+    ergebnis = _scope_applicability(s, motor_match, baureihe, motorcode_widerspruch=motorcode_widerspruch)
+    if ergebnis[0] == KOMPATIBEL and ergebnis[1] in ("kein_scope", "kein_widerspruch"):
+        kuerzel = _fokus_widerspruch(s, motor_match, baureihe)
+        if kuerzel:
+            log.info("Motor-Applicability: Fokusangabe zu '%s' schließt Variante %r aus (genannte Motoren %s, "
+                     "Kürzel %r unterscheidet in Baureihe %r)", (s.get("bauteil") or "")[:60],
+                     (motor_match or {}).get("variante_id"), _fokus_motoren(s), kuerzel, (baureihe or {}).get("id"))
+            return INKOMPATIBEL, "fokus_motor_widerspruch"
+    return ergebnis
+
+
+_FOKUS_MOTOR = re.compile(r"(?<![0-9.])(\d)[.,](\d)\s*-?\s*([A-Z][A-Za-z]*[A-Z][A-Z0-9]*)(?![A-Za-z0-9])")
+_HUBRAUM_VARIANTE = re.compile(r"(?<![0-9.])(\d)[.,](\d)(?![0-9])")
+
+
+def _fokus_motoren(s: dict) -> list[tuple[str, str]]:
+    """(Hubraum, Kürzel) je ausdrücklich genanntem Motor in einer Fokusangabe ("1.2 TSI und 1.4 TSI")."""
+    out: list[tuple[str, str]] = []
+    for m in _FOKUS.finditer(s.get("beschreibung") or ""):
+        for h in _FOKUS_MOTOR.finditer(m.group(1) or m.group(2) or ""):
+            paar = (f"{h.group(1)}.{h.group(2)}", h.group(3))
+            if paar not in out:
+                out.append(paar)
+    return out
+
+
+def _fokus_widerspruch(s: dict, motor_match: dict | None, baureihe: dict | None) -> str | None:
+    """Das Kürzel, mit dem eine Fokusangabe die erkannte Variante belegbar NICHT meint -- sonst None.
+
+    Ausschluss nur, wenn ALLES zutrifft: (1) die Fokusangabe nennt konkrete Motoren (Hubraum + Kürzel),
+    (2) der Hubraum der Variante ist bekannt und keiner der genannten, (3) die Variante trägt keines der
+    genannten Kürzel, (4) mindestens eines der Kürzel trägt eine ANDERE Variante derselben Baureihe (dieselbe
+    Kontrastregel wie bei Klammern, kein Motorwissen in diesem Modul). Gleicher Hubraum oder gleiches Kürzel
+    (1.4 eHybrid zu "1.4 TSI", 1.0 TSI zu "1.2 TSI") bleibt zugeordnet."""
+    if not motor_match:
+        return None
+    motoren = _fokus_motoren(s)
+    if not motoren:
+        return None
+    variantentext = _variantentext(motor_match)
+    hub = _HUBRAUM_VARIANTE.search(motor_match.get("bezeichnung") or "")
+    if not hub:
+        return None
+    if f"{hub.group(1)}.{hub.group(2)}" in {h for h, _ in motoren}:
+        return None
+    kuerzel = []
+    for _h, k in motoren:
+        if k not in kuerzel:
+            kuerzel.append(k)
+    if any(_traegt(variantentext, k) for k in kuerzel):
+        return None
+    for k in kuerzel:
+        if _unterscheidet_in_baureihe(k, baureihe, motor_match.get("variante_id")):
+            return k
+    return None
+
+
+def _scope_applicability(s: dict, motor_match: dict | None,
+                         baureihe: dict | None, *,
+                         motorcode_widerspruch: bool = False) -> tuple[str, str]:
     """Betrifft diese Baureihen-Schwachstelle die erkannte Motorisierung?
 
     Rückgabe: (applicability, grund) mit applicability aus

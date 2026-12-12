@@ -384,7 +384,7 @@ def baue_zeilen(req, baureihe: dict | None, motor_match: dict | None, *,
     # Inserats (Widerspruchsprüfung), nicht mit einem Intervall.
     wartung = getattr(fakten, "letzte_wartung", None) if fakten is not None else None
     if wartung is not None:
-        angabe = f"{wartung.anzeige()} (laut Inserat)"
+        angabe = f"{wartung.anzeige_mit_art()} (laut Inserat)"
         if km:
             zeilen.append(Vergleichszeile(
                 "Letzte Wartung", angabe, f"Kilometerstand {_km(km)}", HERKUNFT_INSERAT,

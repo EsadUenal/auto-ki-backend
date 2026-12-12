@@ -163,6 +163,23 @@ def _tokens(text: str | None) -> set[str]:
     return {t for t in _norm(text).split() if t}
 
 
+def _marke_tokens(marke: str | None) -> set[str]:
+    """Wort-Token der Zielmarke INKLUSIVE ihrer Schreibvarianten aus der gemeinsamen Alias-Tabelle
+    (`app/marken.py`: "VW" = "Volkswagen", "Benz"/"Merc" = "Mercedes-Benz").
+
+    KCR-06 (Live-Runde 11.12., Golf): die Identitätsphase verwarf 11 von 16 Treffern, davon 5 als
+    "titel_fremde_marke" -- "VW" steht in `MARKEN`, galt aber nicht als die eigene Marke "Volkswagen"; Seiten
+    mit "VW Golf" im Titel zählten damit als FREMDES Fahrzeug, Seiten ohne das ausgeschriebene "Volkswagen"
+    als "marke_fehlt". Die Identität blieb unbelegt, die Rückruf-/Technikphase lief nicht. Das ist
+    Rechtschreibung, kein Fahrzeugwissen; eine andere Marke wird dadurch nicht eigen (die Tabelle verbindet nur
+    Schreibweisen desselben Herstellers)."""
+    from app.marken import marke_tokens as _schreibvarianten
+    out = _tokens(marke)
+    if out:
+        out |= {t for v in _schreibvarianten(marke) for t in _tokens(v) if t == _norm(v)}
+    return out
+
+
 # Identity-Hardening (Lexus-RC-F-Forensik, Folgeauftrag, Root Cause "RC F"):
 # `_tokens()` zerlegt NUR an Nicht-Alphanumerisch (Leerzeichen, Bindestrich,
 # Punkt) — zwischen Buchstabe und Ziffer wird NICHT getrennt. "RC F"/"RC-F"
@@ -1589,7 +1606,7 @@ def ausgerichtet(r: dict, marke: str | None, modell: str | None) -> tuple[bool, 
         Mustang-Artikel als MX-5-Schwachstelle).
     """
     from app.vehicle_identity import MARKEN
-    marke_tokens = _tokens(marke)
+    marke_tokens = _marke_tokens(marke)
     titel_text = r.get("title")
     content_text = r.get("content")
     titel_tokens = _tokens(titel_text)
@@ -1685,7 +1702,7 @@ def _primaerquelle_widerspruch(treffer: list[dict], marke: str | None, primaer: 
     Veto soll bei JEDER erkennbar autoritativen Fremdmarken-Quelle greifen,
     nicht nur bei einer, die zufällig zur eigenen Zielmarke gehört."""
     from app.vehicle_identity import MARKEN
-    marke_tokens = _tokens(marke)
+    marke_tokens = _marke_tokens(marke)
     for r in treffer:
         if r is primaer:
             continue
@@ -2689,7 +2706,7 @@ def _modellfamilie_zugehoerigkeit_belegt(text: str, marke: str | None, modell: s
     modell_rx = _modell_regex(modell)
     if not modell_rx:
         return False
-    marke_tokens = _tokens(marke)
+    marke_tokens = _marke_tokens(marke)
     ziel_tokens = frozenset(_tokens(modell))
     modell_treffer = re.compile(r"(?i:" + modell_rx + r")\b")
 
@@ -3725,6 +3742,11 @@ def _motor_kern_bestaetigt(motor: str) -> str:
     die Teilzeichenkette, die `_motorkern_belege()` tatsächlich gegen
     Quellen prüft. Ohne erkennbare Antriebsart-Phrase unverändert `motor`."""
     bereinigt = _MOTOR_ANTRIEBS_ZUSATZ.sub("", motor).strip(" ,/")
+    # KCR-06: "115PS"/"85kW" ohne Leerzeichen ist dieselbe Leistungsangabe wie "115 PS" -- zusammengeschrieben
+    # wurde sie zum einzigen Motorkern-Token ("115ps"), das kein Quellsatz enthält; die ganze Motorangabe
+    # blieb dann unbelegt, auch der tragfähige Teil "1.5 dCi".
+    bereinigt = re.sub(r"(?<![\w.,])(\d{2,4})(ps|kw|hp)(?![a-zäöüß])", r"\1 \2", bereinigt or motor,
+                       flags=re.IGNORECASE)
     return bereinigt or motor
 
 
@@ -4176,10 +4198,43 @@ def werte_identitaet_aus(treffer: list[dict], ziel: dict) -> tuple[WebVehicleIde
             # allein freigegeben), nie die ganze Nutzerangabe. Kein Wortlisten-
             # oder Laengenkriterium: der Beleg ist das Vorkommen im qualifizierten Satz.
             belegt_worte, unbelegt = [], []
-            for wort in kern_text.split():
+            # KCR-06 (Live-Runde 11.12., Duster "1.5 dCi 115 PS"): eine LEISTUNGSANGABE in der Motorangabe
+            # ("115 PS", "85 kW") ist keine Motorbezeichnung, sondern die Leistung -- und die hat ihr eigenes
+            # Konsensfeld (`horsepower`). Bisher galten "115" und "PS" als belegt, sobald beide Woerter in einem
+            # qualifizierten Motorsatz vorkamen (etwa als Namensteil "Blue dCi 115" neben "116 PS"); der Motor
+            # erschien dann als "„1.5 dCi 115 PS“ durch Webquellen bestätigt", obwohl die Leistung selbst
+            # unbestaetigt blieb. Jetzt: die Woerter einer Leistungsangabe gelten nur als belegt, wenn der
+            # Leistungskonsens oben GENAU diesen Wert bestaetigt hat; sonst bleiben sie unbelegter Rest und
+            # `engine_name` traegt nur den belegten Teil ("1.5 dCi").
+            leistungs_woerter: set[int] = set()       # Wortindizes in kern_text.split()
+            _worte_kern = kern_text.split()
+            for i, wort in enumerate(_worte_kern):
+                einheit = re.fullmatch(r"(ps|hp|kw)[,;/()]*", wort, re.IGNORECASE)
+                zahl = re.fullmatch(r"\(?(\d{2,4})\s*(ps|hp|kw)?[,;/()]*", wort, re.IGNORECASE)
+                folgt_einheit = (i + 1 < len(_worte_kern)
+                                 and re.fullmatch(r"(ps|hp|kw)[,;/()]*", _worte_kern[i + 1], re.IGNORECASE))
+                if zahl and zahl.group(2):
+                    wert_ps = int(zahl.group(1)) if zahl.group(2).lower() != "kw" else round(int(zahl.group(1)) * 1.35962)
+                    if not (leistung and int(leistung) == wert_ps):
+                        leistungs_woerter.add(i)
+                elif zahl and not folgt_einheit and ps and int(zahl.group(1)) == int(ps):
+                    # Eine bloße Zahl ("1.5 dCi 115") GLEICH der angegebenen Leistung kann Namensteil oder Leistung
+                    # sein; sie wird nicht über den Motornamen bestätigt, solange der Leistungskonsens diesen Wert
+                    # nicht trägt. Ohne Leistungsangabe bleibt sie Namensteil -- daraus wird keine Leistung.
+                    if not (leistung and int(leistung) == int(zahl.group(1))):
+                        leistungs_woerter.add(i)
+                elif einheit and i > 0 and re.fullmatch(r"\(?\d{2,4}", _worte_kern[i - 1]):
+                    wert = int(_worte_kern[i - 1].lstrip("("))
+                    wert_ps = wert if einheit.group(1).lower() != "kw" else round(wert * 1.35962)
+                    if not (leistung and int(leistung) == wert_ps):
+                        leistungs_woerter.update({i - 1, i})
+            for i, wort in enumerate(_worte_kern):
                 w = wort.strip(",;/()")
                 wt = _tokens(w)
                 if not w or not wt:
+                    continue
+                if i in leistungs_woerter:
+                    unbelegt.append(w)              # Leistung nicht per Konsens bestaetigt
                     continue
                 if wt <= _tokens("benzin diesel motor"):
                     belegt_worte.append(w)          # Fuellwort, kein Motormerkmal
@@ -5847,7 +5902,7 @@ def _fremde_marken_im_satz(satz: str, marke_tokens: set[str]) -> set[str]:
 
 def _fremde_marke_satz(satz: str, marke: str | None, modell: str | None) -> str | None:
     satz_tokens = _tokens(satz)
-    marke_tokens = _tokens(marke)
+    marke_tokens = _marke_tokens(marke)
     modell_tokens = _tokens(modell)
     # Marken-Homographe ("seat", "mini", "smart", "land") nur im Eigennamen-Kontext; sonst wäre jedes englische "seat" (Sitz)
     # die Marke SEAT, ein Satz über den Fahrzeugsitz ein Fremdfahrzeug-Satz und der Modellkontext der folgenden Sätze verloren.
@@ -6326,7 +6381,7 @@ def _claim_widerspricht_fahrzeug_lokal(satz: str, marke: str | None,
     if unsicher:
         eigene_tokens = _tokens(unsicher)
         ist_eigene_marke_oder_modell = _modell_ausgerichtet(eigene_tokens, modell)
-        if not ist_eigene_marke_oder_modell and eigene_tokens <= _tokens(marke):
+        if not ist_eigene_marke_oder_modell and eigene_tokens <= _marke_tokens(marke):
             # s. `_RE_GROSSGESCHRIEBENE_FOLGE`-Kommentar oben: `unsicher` ist
             # exakt die Marke -- ohne weitere Prüfung käme JEDE direkt
             # folgende, abweichende Modellbezeichnung ungeprüft durch.
