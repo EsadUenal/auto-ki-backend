@@ -792,8 +792,12 @@ fk_q2, _ = _rr(ART, 2016, "1.5")
 check("Q2 Scope im Nachbarsatz deckt das Fahrzeug -> 'vehicle_possible' (FIN-first)",
       fk_q2 and fk_q2[0].applicability == "vehicle_possible")
 fk_q3, ab_q3 = _rr(ART.replace("2015 bis 2018", "2015 bis 2020"), 2019, "2.0")
-check("Q3 Hubraum-Scope (1,5 l) schließt einen 2,0-Liter aus",
-      fk_q3 == [] and any(a["grund"] == "hubraum_ausserhalb_artikel" for a in ab_q3))
+# KCR-07 (Nachauftrag 13.12.2026): ein Hubraum aus dem Formular ist kein Fahrzeugbeleg. Die Extraktion schließt
+# deshalb nicht mehr aus; der Hubraum-Scope bleibt im scope_text derselben Aktion und wird in
+# recall_filter.rueckruf_scope gegen die Beleglage geprüft (Konflikt sichtbar, bei Fahrzeugbeleg Ausschluss).
+check("Q3 Hubraum-Scope (1,5 l) gegen 2,0 l nur laut Formular: kein Ausschluss bei der Extraktion, Scope bleibt erhalten",
+      len(fk_q3) == 1 and not any(a["grund"] == "hubraum_ausserhalb_artikel" for a in ab_q3)
+      and "1,5-Liter" in (fk_q3[0].scope_text or ""))
 check("Q4 Bauteil außerhalb des Prüfplan-Vokabulars geht bei Rückrufen nicht verloren",
       fk_q2 and fk_q2[0].bauteil == "Kraftstoffleitung")
 fk_q5, _ = _rr("Rückruf für die Testmarke Alpha wegen der Kraftstoffleitung. Fahrzeuge mit 2,0-Liter-Motor "
@@ -823,9 +827,22 @@ def _web_rr(aussage: str):
 ins_r1 = build_insights(None, None, [], r_req, check_typ="kauf",
                         web_recherche=_web_rr("Rückruf: bei Dieselfahrzeugen kann die Einspritzpumpe versagen."),
                         identity=i_r)
-check("R1 Web-Rückruf mit bekanntem Kraftstoff-Widerspruch (Diesel-Scope, Fahrzeug sicher Benzin) "
-      "entfällt -> dieselbe Policy wie ein DB-Rückruf",
-      not any(x.kategorie == "web_rueckruf" for x in ins_r1))
+# KCR-07 (Nachauftrag 13.12.2026, entschieden: nur Web-Rückrufe): der Kraftstoff stammt hier nur aus dem Formular.
+# Ein Web-Rückruf entfällt erst mit Beleg am Fahrzeug (wie der belegte Kampagnen-Geltungsbereich, KCR-01); sonst
+# bleibt er sichtbar, Konflikt benannt, Anwendbarkeit offen.
+_w_r1 = [x for x in ins_r1 if x.kategorie == "web_rueckruf"]
+check("R1 Web-Rückruf mit Kraftstoff-Widerspruch NUR zur Angabe (Diesel-Scope, Benzin laut Formular): sichtbar, "
+      "Konflikt benannt, Anwendbarkeit offen",
+      len(_w_r1) == 1 and _w_r1[0].applicability == "unclear" and "diesel" in (_w_r1[0].variantenkonflikt or "").lower())
+i_r_fin = ident(None, None, r_req)
+for _feld in ("fuel", "horsepower"):
+    _fe = (i_r_fin.field_evidence or {}).setdefault(_feld, {})
+    _fe["confirmed_by"] = list(_fe.get("confirmed_by") or []) + ["fin"]
+ins_r1b = build_insights(None, None, [], r_req, check_typ="kauf",
+                         web_recherche=_web_rr("Rückruf: bei Dieselfahrzeugen kann die Einspritzpumpe versagen."),
+                         identity=i_r_fin)
+check("R1b Derselbe Kraftstoff-Widerspruch mit Beleg am Fahrzeug (FIN, simuliert) -> Web-Rückruf entfällt",
+      not any(x.kategorie == "web_rueckruf" for x in ins_r1b))
 ins_r2 = build_insights(None, None, [], r_req, check_typ="kauf",
                         web_recherche=_web_rr("Rückruf: bei Fahrzeugen mit 184 PS kann die Einspritzpumpe versagen."),
                         identity=i_r)
@@ -834,8 +851,14 @@ check("R2 Web-Rückruf ohne bekannten Widerspruch (Leistung passt) bleibt sichtb
 ins_r3 = build_insights(None, None, [], r_req, check_typ="kauf",
                         web_recherche=_web_rr("Rückruf: bei Fahrzeugen mit 300 PS kann die Einspritzpumpe versagen."),
                         identity=i_r)
-check("R3 Web-Rückruf mit bekanntem Leistungs-Widerspruch entfällt ebenfalls",
-      not any(x.kategorie == "web_rueckruf" for x in ins_r3))
+_w_r3 = [x for x in ins_r3 if x.kategorie == "web_rueckruf"]
+check("R3 Web-Rückruf mit Leistungs-Widerspruch NUR zur Angabe: sichtbar, Konflikt benannt, Anwendbarkeit offen",
+      len(_w_r3) == 1 and _w_r3[0].applicability == "unclear" and "300 PS" in (_w_r3[0].variantenkonflikt or ""))
+ins_r3b = build_insights(None, None, [], r_req, check_typ="kauf",
+                         web_recherche=_web_rr("Rückruf: bei Fahrzeugen mit 300 PS kann die Einspritzpumpe versagen."),
+                         identity=i_r_fin)
+check("R3b Leistungs-Widerspruch mit Beleg am Fahrzeug (FIN, simuliert) -> Web-Rückruf entfällt",
+      not any(x.kategorie == "web_rueckruf" for x in ins_r3b))
 
 
 # ══════════════════════════════════════════════════════════════════════════════

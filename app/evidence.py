@@ -698,6 +698,7 @@ def build_insights(
                 continue
             if not fakt.quellen:
                 continue          # ohne Quelle keine Evidence — nie
+            variantenkonflikt = None
             # Final-Stabilization (Release-Hardening, Cluster A/B): ein Web-Rückruf
             # lief bisher nur durch die Baujahr-/Hubraum-/Leistungs-Prüfung des
             # ARTIKELS (app/technical_research.py::_artikel_geltung) — nie durch den
@@ -749,23 +750,33 @@ def build_insights(
                 # DB-Rückruf (oben) mitgeben, sonst bleibt der Ausstattungs-Teil
                 # der Scope-Pruefung fuer Web-Rueckrufe strukturell blind, obwohl
                 # dieselbe Funktion ihn fuer DB-Rueckrufe bereits auswertet.
-                scope_state, _ = _rueckruf_scope(
+                # KCR-07 (Nachauftrag 13.12.): ein Variantenwiderspruch schließt einen Web-Rückruf nur mit Beleg am
+                # Fahrzeug aus (dieselbe Anforderung wie der belegte Kampagnen-Geltungsbereich, KCR-01). Beruht er nur
+                # auf der Angabe, bleibt die Aktion sichtbar: Konflikt genannt, Anwendbarkeit offen.
+                scope_state, scope_grund = _rueckruf_scope(
                     {"mangel": fakt.aussage, "scope_text": getattr(fakt, "scope_text", None),
                      "_ausstattung": getattr(req, "ausstattung", None),
                      "_freitext": " ".join(str(getattr(req, f, None) or "")
                                            for f in ("beschreibung", "freitext"))},
-                    identity)
+                    identity, ausschluss_nur_mit_fahrzeugbeleg=True)
                 if scope_state == _RECALL_NOT_APPLICABLE:
                     log.info("Web-Rückruf '%s' entfällt: Variantenbedingung widerspricht "
-                             "der kanonischen Identität.", fakt.bauteil)
+                             "der am Fahrzeug belegten Identität.", fakt.bauteil)
                     continue
+                from app.recall_filter import KONFLIKT_NUR_ANGABE
+                if scope_grund and scope_grund.startswith(KONFLIKT_NUR_ANGABE):
+                    fakt = fakt.model_copy(update={"applicability": "unclear"})
+                    variantenkonflikt = scope_grund[len(KONFLIKT_NUR_ANGABE):]
             beleglage = getattr(fakt, "beleglage", None)
+            aktionsart = getattr(fakt, "aktionsart", None) if fakt.kategorie == "rueckruf" else None
             insights.append(Insight(
                 id=_id(f"web-{fakt.kategorie}"),
                 kategorie=f"web_{fakt.kategorie}",
                 risk_type=("recall" if fakt.kategorie == "rueckruf" else
                            "maintenance" if fakt.kategorie == "wartung" else "known_weakness"),
-                titel=_WEB_TITEL[fakt.kategorie].format(
+                aktionsart=aktionsart,
+                titel=(_WEB_TITEL_SERVICEAKTION if aktionsart == "serviceaktion"
+                       else _WEB_TITEL[fakt.kategorie]).format(
                     bauteil=(fakt.bauteil or "Fahrzeug").replace("_", " "))
                 + (" (Geltung für dieses Baujahr nicht belegt)"
                    if getattr(fakt, "geltung_fuer_fahrzeug", None) == "unresolved" else "")
@@ -777,7 +788,9 @@ def build_insights(
                    if beleglage == "uebereinstimmend_unbestaetigt" else "")
                 # SW-N19/E1: ein BEGRENZTER Bericht einer Fachquelle ist kein belegtes Modellproblem; der Titel sagt das.
                 + (" (begrenzter Bericht einer Fachquelle)" if beleglage == "begrenzter_bericht" else ""),
-                beschreibung=_web_beschreibung(fakt, baujahr),
+                beschreibung=_web_beschreibung(fakt, baujahr) + (
+                    f" {_KONFLIKT_SATZ.format(konflikt=variantenkonflikt)}" if variantenkonflikt else ""),
+                variantenkonflikt=variantenkonflikt,
                 quellen_typen=_typen(fakt.quellen),
                 quellen=list(fakt.quellen),
                 # Confidence kommt aus der QUELLENLAGE (Anzahl unabhängiger Domains
@@ -847,6 +860,8 @@ def wende_praesenz_an(insights: list[Insight], identity, req) -> list[Insight]:
             # ausgewertet (recall_filter); er wird hier nicht ein zweites Mal gelesen.
             from app.rueckruf_geltungsbereich import HINWEIS_ANFANG
             amtlich = i.beschreibung.split(" Abhilfe:")[0].split(HINWEIS_ANFANG)[0]
+            # KCR-07: der angehängte Konflikthinweis ist bereits ausgewertet und keine Bauteilnennung.
+            amtlich = amtlich.split(" " + _KONFLIKT_SATZ.split(" (")[0])[0]
             text = " ".join(filter(None, [i.kurztitel, amtlich]))
         else:
             text = " ".join(filter(None, [i.bauteil, i.titel.split(":")[0]]))
@@ -854,6 +869,21 @@ def wende_praesenz_an(insights: list[Insight], identity, req) -> list[Insight]:
         if abh is None:
             out.append(i)
             continue
+        if state == PRAESENZ_ABSENT and i.kategorie == "web_rueckruf":
+            # KCR-07 (Nachauftrag): ein Web-Rückruf entfällt nur mit Beleg am Fahrzeug; sonst Konflikt, offen.
+            from app.ausstattung_praesenz import _ATTR_FELD
+            from app.recall_filter import _am_fahrzeug_belegt
+            if not _am_fahrzeug_belegt(identity, _ATTR_FELD.get(abh.art, "ausstattung")):
+                konflikt = f"Aktion betrifft Fahrzeuge mit {bez or abh.klasse}; laut Angabe nicht vorhanden"
+                out.append(i.model_copy(update={
+                    "presence_state": PRAESENZ_UNKNOWN, "equipment_dependency": bez or abh.klasse,
+                    "applicability": "unclear",
+                    "recall_status": recall_status("unclear"),
+                    "recall_state": RECALL_STATE_AUS_APPLICABILITY.get("unclear"),
+                    "variantenkonflikt": i.variantenkonflikt or konflikt,
+                    "beschreibung": i.beschreibung if i.variantenkonflikt
+                    else f"{i.beschreibung} {_KONFLIKT_SATZ.format(konflikt=konflikt)}"}))
+                continue
         if state == PRAESENZ_ABSENT:
             log.info("Kanonische Risikomenge: %s entfällt (%s nicht vorhanden)", i.id, abh.klasse)
             continue
@@ -877,6 +907,14 @@ _WEB_TITEL = {
     "rueckruf": "Rückruf-Hinweis aus der Webrecherche ({bauteil})",
     "wartung": "{bauteil}: Wartungsangabe aus der Webrecherche",
 }
+# KCR-07 (Nachauftrag): Variantenwiderspruch nur zur Angabe -> sichtbar, Anwendbarkeit offen.
+_KONFLIKT_SATZ = ("Variantenbedingung laut Quelle widerspricht der Angabe zu diesem Fahrzeug ({konflikt}). Die Angabe "
+                  "ist am Fahrzeug nicht belegt: ob die Aktion dieses Fahrzeug betrifft, ist offen. Zuerst die verbaute "
+                  "Variante klären (Fahrzeugschein, FIN).")
+# KCR-07: freiwillige Serviceaktion laut Quelle (Insight.aktionsart) -- nicht als Rückruf betiteln.
+_WEB_TITEL_SERVICEAKTION = "Serviceaktion laut Webrecherche ({bauteil})"
+_SERVICEAKTION_SATZ = ("Laut Quelle handelt es sich um eine freiwillige Serviceaktion des Herstellers, kein behördlich "
+                       "angeordneter Rückruf.")
 def _satzgrenze(text: str) -> str:
     """N20: vor einem angehängten Zusatz steht eine saubere Satzgrenze. Endet der Quellenwortlaut bereits mit einem Satz-
     zeichen (auch vor einem schließenden Anführungszeichen), bleibt er unverändert; sonst folgt EIN Punkt. Der Wortlaut
@@ -921,11 +959,15 @@ def _web_beschreibung(fakt, baujahr) -> str:
         text = _satzgrenze(text) + (f" Das Baujahr {baujahr or ''} liegt im genannten Produktionszeitraum: das "
                  "Fahrzeug ist möglicherweise betroffen. Nur die FIN-Prüfung klärt das.").replace("  ", " ")
     elif geltung == "unresolved":
-        bereich = (bereich[:1].lower() + bereich[1:]) if bereich and not bereich[:1].isdigit() else bereich
+        # KCR-07: "Modelljahr 2020" ist ein Substantiv und bleibt groß ("betrifft das Modelljahr 2020").
+        bereich = ((bereich[:1].lower() + bereich[1:])
+                   if bereich and not bereich[:1].isdigit() and not bereich.startswith("Modelljahr") else bereich)
         text = _satzgrenze(text) + (f" Laut Quelle betrifft das {bereich or 'nur einen Teil der Fahrzeuge'}; ob dieses "
                  f"Fahrzeug{f' (Baujahr {baujahr})' if baujahr else ''} dazu gehört, ist nicht belegt.")
     elif geltung == "covered" and bereich:
         text = _satzgrenze(text) + f" Laut Quelle betrifft das den Zeitraum {bereich}, der das Baujahr einschließt."
+    if fakt.kategorie == "rueckruf" and getattr(fakt, "aktionsart", None) == "serviceaktion":
+        text = _satzgrenze(text) + " " + _SERVICEAKTION_SATZ
     # ENFAL-Folgeauftrag ("regionale Evidenz aus dem Dokument statt aus der
     # Domainendung"): EIGENE Achse neben der Baujahr-Geltung oben (`geltung`/
     # `bereich`) -- beide können unabhängig voneinander zutreffen, deshalb ein

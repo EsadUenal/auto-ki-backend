@@ -299,7 +299,10 @@ def _rueckruf_findings(insights: list[Insight]) -> list[KeyFinding]:
     (confirmed_by_vin/variant_match/series_only) heißt jetzt bewusst NICHT mehr
     "relevant" im Titel — ohne VIN-Prüfung ist keine dieser Stufen sicher "relevant"
     im Sinne von gesichert betroffen; der Titel bleibt neutral ("zu prüfen")."""
-    rueckrufe = [i for i in insights if i.kategorie in ("rueckruf", "web_rueckruf")]
+    # KCR-07 (Nachauftrag): eine laut Quelle freiwillige Serviceaktion ist kein Sicherheitsrückruf -- sie zählt nicht
+    # unter "N Rückrufe zu prüfen" (Warnstufe), sondern erscheint als eigener Hinweis.
+    service = [i for i in insights if i.kategorie == "web_rueckruf" and getattr(i, "aktionsart", None) == "serviceaktion"]
+    rueckrufe = [i for i in insights if i.kategorie in ("rueckruf", "web_rueckruf") and i not in service]
     zu_pruefen = [i for i in rueckrufe
                  if i.applicability in ("confirmed_by_vin", "variant_match", "series_only",
                                         "vehicle_possible")]
@@ -334,6 +337,17 @@ def _rueckruf_findings(insights: list[Insight]) -> list[KeyFinding]:
                          + "; ".join(_mangel_kurz(i) for i in unklar[:3]),
             aktion=HINWEIS_FIN,
             evidence_ids=[i.id for i in unklar],
+            prioritaet=_P_RUECKRUF_UNKLAR,
+        ))
+    if service:
+        n = len(service)
+        out.append(KeyFinding(
+            id="", kategorie="rueckruf", stufe=STUFE_INFO, icon="🛈",
+            titel=f"{n} freiwillige Serviceaktion{'en' if n > 1 else ''} laut Webrecherche",
+            beschreibung=("Laut Quelle kein behördlich angeordneter Rückruf; ob dieses Fahrzeug betroffen ist, ist "
+                          "offen: " + "; ".join(_mangel_kurz(i) for i in service[:3])),
+            aktion=HINWEIS_FIN,
+            evidence_ids=[i.id for i in service],
             prioritaet=_P_RUECKRUF_UNKLAR,
         ))
     return out

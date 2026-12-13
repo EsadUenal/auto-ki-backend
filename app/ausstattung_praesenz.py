@@ -99,7 +99,9 @@ ABHAENGIGKEITEN: tuple[Abhaengigkeit, ...] = (
                       r"|schaltgetriebe"),
                   frozenset({"manuell"})),
     Abhaengigkeit("antrieb", "Allradantrieb",
-                  _rx(r"haldex|allrad(?!lenkung)|xdrive|quattro|4matic|4motion|verteilergetriebe|visko"),
+                  # KCR-07: "4x4"/"4WD"/"AWD" bezeichnen denselben Allradantrieb (Duster 4x4).
+                  _rx(r"haldex|allrad(?!lenkung)|xdrive|quattro|4matic|4motion|verteilergetriebe|visko"
+                      r"|\b4x4\b|\b4wd\b|\bawd\b"),
                   frozenset({"allrad"})),
     # ── optionale Ausstattung ───────────────────────────────────────────────
     Abhaengigkeit("ausstattung", "adaptive Dämpfer",
@@ -162,6 +164,29 @@ def abhaengigkeit(text: str | None) -> tuple[Abhaengigkeit | None, str | None]:
             spezifisch = [t for t in treffer if t.isupper() or any(c.isupper() for c in t[1:])]
             return a, (spezifisch or treffer or [a.klasse])[0]
     return None, None
+
+
+def attribut_widerspruch(text: str | None, identity=None) -> list[tuple[Abhaengigkeit, str]]:
+    """KCR-07: ALLE Fahrzeugeigenschafts-Abhängigkeiten (Antrieb, Getriebe, Kraftstoff, Antriebsart) im Text, denen
+    der bekannte Identitätswert widerspricht. Anders als `abhaengigkeit()` wird jede genannte Eigenschaft geprüft: ein
+    Geltungstext "Duster 4x4 mit Schaltgetriebe" nennt zwei Bedingungen, und jede einzelne kann widersprechen.
+    Unbekannte Werte widersprechen nie; Ausstattungsabhängigkeiten bleiben außen vor. Ob ein Widerspruch ausschließt,
+    entscheidet der Aufrufer anhand der Beleglage des Merkmals (`recall_filter.rueckruf_scope`)."""
+    n = _norm(text)
+    out: list[tuple[Abhaengigkeit, str]] = []
+    if not n:
+        return out
+    for a in ABHAENGIGKEITEN:
+        if a.art == "ausstattung" or not a.muster.search(n):
+            continue
+        werte = _moegliche_werte(identity, _ATTR_FELD[a.art])
+        if not werte:
+            continue
+        normiert = {_normiere_attr(a.art, w) for w in werte}
+        if not (normiert & {_normiere_attr(a.art, e) for e in a.erfordert}):
+            m = a.muster.search(n)
+            out.append((a, (_original_bezeichnung(text or "", m.group(0)) if m else None) or a.klasse))
+    return out
 
 
 def _original_bezeichnung(text: str, treffer_norm: str) -> str | None:

@@ -5507,7 +5507,10 @@ _INTERVALL = re.compile(
 # Satzgrenzen: Satzzeichen, Zeilenumbrüche und Markdown-Überschriften. Sonst
 # verschmolzen Navigations-/Überschriftenfragmente ("Mazda MX-5 Rückruf ###
 # Software …") zu einem scheinbaren Satz und wurden zum "Fakt".
-_SATZ = re.compile(r"(?<=[.!?])\s+|\s*\r?\n\s*\r?\n\s*|\s*#{2,}\s*")
+# KCR-07 (Live-Runde 13.12., Duster): "zwischen dem 19. Juni und dem 3. September 2024" wurde nach "19." getrennt;
+# das Produktionsfenster ging dadurch verloren. Ein Tagesdatum (Ziffer + Punkt vor einem Monatsnamen) beendet keinen Satz.
+_SATZ = re.compile(r"(?<=[.!?])(?:(?<!\d\.)|(?!\s+(?:januar|februar|m(?:ä|ae)rz|april|mai|juni|juli|august|september"
+                   r"|oktober|november|dezember)\b))\s+|\s*\r?\n\s*\r?\n\s*|\s*#{2,}\s*", re.IGNORECASE)
 
 # Release-Hardening (Production Smoke 2, Root Cause 3): ein Satz, der sein
 # eigenes Thema nicht selbst nennt, sondern auf einen VORHERGEHENDEN Satz
@@ -5662,7 +5665,27 @@ def _fremde_generation(r: dict, modell: str | None, generation: str | None,
     # Generation; "Modell IV (ND …)" liefert den Code ND (siehe _generationscodes).
     codes = {g["code"].upper() for g in _generationscodes({"title": r.get("title"), "content": ""}, modell)
              if len(g["code"]) > 1 or g["code"] in _ROEMISCH or g["kontext"]}
+    # KCR-07 (Live-Runde 13.12., Golf VII 2017): "VW Golf 8: Rückruf für Software-Update" galt nicht als andere
+    # Generation, weil nur Buchstaben-/römische Codes erkannt wurden. Eine arabische Generationsnummer direkt hinter dem
+    # Modellnamen ("Golf 8", "Golf-8-Reihe") ist mit einer belegten RÖMISCHEN Generation vergleichbar (VII = 7) und
+    # zählt deshalb nur dann; gegen einen Buchstabencode ("ND", "F82") ist sie nicht vergleichbar und bleibt außen vor.
+    if any(a in _ROEMISCH for a in akzeptabel):
+        codes |= {_ROEMISCH_VON[n] for n in _arabische_generationsnummern(r.get("title"), modell) if n in _ROEMISCH_VON}
     return bool(codes) and not (codes & akzeptabel)
+
+
+_ROEMISCH_VON = {v: k for k, v in _ROEMISCH.items()}
+
+
+def _arabische_generationsnummern(titel: str | None, modell: str | None) -> set[int]:
+    """Arabische Generationsnummern unmittelbar hinter dem Modellnamen im Titel ("Golf 8", "Golf-8-Reihe", "Golf 7 GTI").
+    Keine Hubraum-/Dezimalangabe ("Golf 1.4"), keine Jahreszahl, kein Teil eines Worts/Kürzels ("Duster 4x4",
+    "Golf 4Motion")."""
+    modell_rx = r"[\s-]*".join(re.escape(x) for x in re.split(r"[\s-]+", (modell or "").strip()) if x)
+    if not modell_rx or not titel:
+        return set()
+    return {int(m.group(1)) for m in re.finditer(r"(?i:\b" + modell_rx + r")[\s-]?(\d{1,2})(?![\d.,]?\d|[A-Za-zÄÖÜäöüß])",
+                                                 titel)}
 
 
 # Generische Bauteil-Endungen (deutsche Komposita) für Rückrufsätze, deren
@@ -5725,7 +5748,66 @@ def _zeitraum_aussage(satz: str):
     deshalb 'möglich', nie bestätigt (der genaue Stichtag ist dem Abgleich nicht zugänglich)."""
     if satz.startswith("Rückruf ") and "Bauzeitraum betroffener Fahrzeuge:" in satz:
         return zeitraum(_rr_bauzeitraum_normalisiert(satz))
-    return zeitraum(satz)
+    z = zeitraum(satz)
+    if z is not None:
+        return z
+    # KCR-07 (Live-Runde 13.12., Duster): "zwischen dem 19. Juni und dem 3. September 2024 ... produziert" lieferte
+    # kein Fenster -- die Jahreszahl steht nur am Ende. Numerische Tagesdaten im Fließtext bleiben unverändert
+    # (test_rueckruf_datensatz_adac_kba7704.py A7).
+    m = _RE_TAGESFENSTER.search(satz or "")
+    if m:
+        bis = int(m.group(2))
+        return int(m.group(1) or bis), bis
+    return None
+
+
+_RE_TAGESFENSTER = re.compile(
+    r"\b\d{1,2}\.\s*" + _MONATE + r"\s*(?:((?:19|20)\d{2})\s*)?(?:und|bis(?:\s+zum)?|-|–)\s*(?:dem\s+|zum\s+)?"
+    r"\d{1,2}\.\s*" + _MONATE + r"\s*((?:19|20)\d{2})", re.IGNORECASE)
+
+# KCR-07 (Live-Runde 13.12., Golf): "aus dem Modelljahr 2020" ist weder Baujahr noch Erstzulassung. Ein Modelljahr N wird
+# typischerweise ab Mitte N-1 bis Mitte N gebaut. Ein Baujahr vor N-1 oder nach N widerspricht dem belegt; N-1 und N
+# bleiben offen (Zugehörigkeit zum Modelljahr nicht belegt), nie "im Produktionszeitraum". Nur EIN genanntes Modelljahr;
+# Spannen ("Modelljahre 2016 bis 2018") liest weiterhin `zeitraum()`.
+_RE_MODELLJAHR_SATZ = re.compile(r"\bmodelljahr(?:e|es|s)?\s+((?:19|20)\d{2})\b(?!\s*(?:-|–|bis|und)\s*(?:19|20)\d{2})",
+                                 re.IGNORECASE)
+
+
+def _modelljahr_satz(satz: str | None) -> int | None:
+    jahre = {int(j) for j in _RE_MODELLJAHR_SATZ.findall(satz or "")}
+    return jahre.pop() if len(jahre) == 1 else None
+
+
+def _modelljahr_widerspricht(baujahr: int | None, mj: int | None) -> bool:
+    return bool(baujahr and mj and (baujahr < mj - 1 or baujahr > mj))
+
+
+# KCR-07 (Live-Runde 13.12., Golf 8): "Fahrzeuge betroffen, die bis November 2021 ausgeliefert wurden" ist ein
+# AUSLIEFERUNGS-, kein Produktionszeitraum. Es deckt ein Baujahr nie positiv ab ("liegt im genannten
+# Produktionszeitraum" wäre falsch); belegt widerspricht es nur einem Baujahr NACH dem Auslieferungsende.
+_RE_AUSLIEFERUNG = re.compile(r"ausgeliefert|verkauft|zugelassen|erstzulassung|ausgegeben|geliefert", re.IGNORECASE)
+_RE_PRODUKTION = re.compile(r"gebaut|produziert|hergestellt|gefertigt|produktion|bauzeitraum|baujahr", re.IGNORECASE)
+
+
+def _ist_auslieferungssatz(satz: str | None) -> bool:
+    return bool(_RE_AUSLIEFERUNG.search(satz or "")) and not _RE_PRODUKTION.search(satz or "")
+
+
+def _geltung_satz(satz: str, baujahr: int | None) -> tuple[bool | None, tuple | None, str | None]:
+    """(passt, fenster, grund) EINES Satzes für Rückrufe: Produktionsfenster wie bisher, Auslieferungsfenster und
+    Modelljahr mit ihrer eigenen, schwächeren Aussagekraft (s.o.)."""
+    z = _zeitraum_aussage(satz)
+    if z is not None and _ist_auslieferungssatz(satz):
+        if baujahr and z[1] is not None and baujahr > z[1]:
+            return False, z, "baujahr_nach_auslieferung"
+        return None, None, None
+    if z is not None:
+        passt = _im_zeitraum(baujahr, z)
+        return passt, z, ("baujahr_ausserhalb_artikel" if passt is False else None)
+    mj = _modelljahr_satz(satz)
+    if _modelljahr_widerspricht(baujahr, mj):
+        return False, None, "baujahr_ausserhalb_modelljahr"
+    return None, None, None
 
 
 def _rueckruf_datensaetze(text: str) -> list[dict]:
@@ -5832,16 +5914,147 @@ def _artikel_geltung(text: str, baujahr: int | None, hubraum=None,
     Leistung), True = ein Fenster deckt das Baujahr, None = offen."""
     from app.recall_filter import _RE_SCOPE_HUBRAUM, _RE_SCOPE_PS
     saetze = [s for s in _rueckruf_saetze(text) if _RE_BETROFFEN.search(s) and not _RE_NICHT_BETROFFEN.search(s)]
-    fenster = [z for z in (_zeitraum_aussage(s) for s in saetze) if z]
-    deckend = [z for z in fenster if _im_zeitraum(baujahr, z)] if baujahr else []
-    if baujahr and fenster and not deckend:
-        return False, "baujahr_ausserhalb_artikel", fenster[0]
+    # KCR-07: je Satz Produktionsfenster, Auslieferungsfenster und Modelljahr getrennt (`_geltung_satz`). Nur ein
+    # Produktionsfenster kann ein Baujahr positiv abdecken; jede der drei Angaben kann ihm belegt widersprechen.
+    urteile = [_geltung_satz(s, baujahr) for s in saetze]
+    fenster = [z for passt_s, z, _g in urteile if z is not None]
+    deckend = [z for passt_s, z, _g in urteile if passt_s is True]
+    widerspruch = [(z, g) for passt_s, z, g in urteile if passt_s is False]
+    if baujahr and widerspruch and not deckend:
+        return False, widerspruch[0][1], widerspruch[0][0] or (fenster[0] if fenster else None)
     hubs = {h.replace(",", ".") for s in saetze for h in _RE_SCOPE_HUBRAUM.findall(s)}
     if hubraum and hubs and str(hubraum).replace(",", ".") not in hubs:
         return False, "hubraum_ausserhalb_artikel", None
     ps_scope = {int(p) for s in saetze for p in _RE_SCOPE_PS.findall(s)}
     if leistung_ps and ps_scope and not any(abs(int(leistung_ps) - p) <= 3 for p in ps_scope):
         return False, "leistung_ausserhalb_artikel", None
+    if deckend:
+        return True, None, deckend[0]
+    return None, None, None
+
+
+# ── KCR-07 (Nachauftrag 13.12.): Geltung je belegter AKTION, nicht je Artikel ──
+#
+# BEFUND (Duster, auto-motor-und-sport.de): ein Artikel über die 4x4-Aktion 15066R (gebaut 19.06.–03.09.2024) enthält
+# zwei Rückblicke ("So gab es etwa im Jahr 2022 eine Rückrufaktion ... Bremsanlage", "... Airbag-Sensoren führten in
+# der Vergangenheit zu ... Rückrufen"). `_artikel_geltung` wandte das Fenster der einen Aktion auf alle Sätze an: es
+# blendete andere Aktionen aus bzw. hätte sie bestätigt. Rückblicke ohne eigene Kennung wurden zu eigenen Rückrufen.
+#
+# Regel: Geltungssätze (Zeitfenster, Variantenbedingungen) gehören zu genau einer Aktion.
+#   * Nennt ein Satz die Kennung einer Aktion, gehört er zu ihr.
+#   * Hat der Artikel genau EINE (nicht rückblickende) Aktion, gehören alle Geltungssätze zu ihr.
+#   * Bei mehreren Aktionen gehört ein Geltungssatz zur zuletzt davor genannten Aktion; davor oder nach einem Rückblick
+#     zu keiner -- er schließt dann nichts aus und bestätigt nichts.
+#   * Ein Rückblick ohne eigene Kennung ist keine belegte Aktion: kein eigener Rückrufpunkt.
+_RE_RUECKBLICK = re.compile(
+    r"in der vergangenheit|fr(?:ü|ue)her(?:e[nrs]?)?\s+(?:\w+\s+){0,2}?r(?:ü|ue)ckruf|schon fr(?:ü|ue)her|\bdamals\b"
+    r"|\bzuvor\b|\bgab es\b[^.]{0,40}?\bim jahr (?:19|20)\d{2}"
+    r"|\bvor (?:einigen|mehreren|wenigen|\d+|zwei|drei|vier|f(?:ü|ue)nf) jahren",
+    re.IGNORECASE)
+
+
+def _ist_rueckblick(satz: str | None) -> bool:
+    """Rückblick auf frühere Aktionen ohne eigene Kennung (keine belegte Aktion)."""
+    return bool(_RE_RUECKBLICK.search(satz or "")) and not _rueckruf_referenz(satz or "")
+
+
+def _aktions_schluessel(satz: str, vokabular: dict[str, str]) -> str | None:
+    """Kennung der Aktion, die ein Rückrufsatz nennt: Kampagnenkennung, sonst Bauteilschlüssel; None ohne Rückrufwort
+    oder ohne Bauteil (dann beschreibt der Satz keine eigene Aktion)."""
+    n = _norm(satz)
+    if not any(w in n for w in _RUECKRUF_WORTE):
+        return None
+    ref = _rueckruf_referenz(satz)
+    if ref:
+        return "ref:" + ref
+    voc = [s for m, s in vokabular.items() if m in n][:1]
+    if voc:
+        return voc[0]
+    teil = _rueckruf_bauteil(satz)
+    return ("rr:" + _norm(teil).replace(" ", "")) if teil else None
+
+
+def _aktionsbindung(saetze: list[str], vokabular: dict[str, str]) -> tuple[dict[str, list[str]], set[str]]:
+    """({Aktionsschlüssel: gebundene Sätze (Aktionssätze + Geltungssätze)}, Rückblick-Sätze) eines Artikels."""
+    rueckblick = {s for s in saetze if _ist_rueckblick(s)}
+    schluessel = {s: _aktions_schluessel(s, vokabular) for s in saetze if s not in rueckblick}
+    aktionen = list(dict.fromkeys(k for k in schluessel.values() if k))
+    bindung: dict[str, list[str]] = {k: [] for k in aktionen}
+
+    def binde(k: str, s: str) -> None:
+        if s not in bindung[k]:
+            bindung[k].append(s)
+
+    aktuell: str | None = None
+    for s in saetze:
+        if s in rueckblick:
+            aktuell = None
+            continue
+        k = schluessel.get(s)
+        if k:
+            binde(k, s)
+            aktuell = k
+            continue
+        if not _RE_BETROFFEN.search(s) or _RE_NICHT_BETROFFEN.search(s):
+            continue
+        ref = _rueckruf_referenz(s)
+        if ref and ("ref:" + ref) in bindung:
+            binde("ref:" + ref, s)
+        elif len(aktionen) == 1:
+            binde(aktionen[0], s)
+        elif aktuell:
+            binde(aktuell, s)
+    return bindung, rueckblick
+
+
+def _rueckruf_teil(satz: str, vokabular: dict[str, str]) -> str:
+    """Normalisierter Bauteilname eines Rückrufsatzes, wie ihn die Extraktion anzeigt; "" ohne Bauteil."""
+    n = _norm(satz)
+    voc = [m for m in vokabular if m in n][:1]
+    return _norm((_anzeige_bauteil(satz, voc[0]) if voc else _rueckruf_bauteil(satz)) or "")
+
+
+def _schlagzeile_zur_aktion(titel: str | None, saetze: list[str], vokabular: dict[str, str],
+                            marke: str | None, modell: str | None) -> str | None:
+    """Die Titelzeile eines Artikels, WENN sie nur dessen konkrete Aktion zusammenfasst (sonst None).
+
+    KCR-07 (13.12.): "VW Golf 8: Rückruf wegen Airbag" stand als zweite Aktion neben "Fahrerairbag,
+    Referenzcode 77777R". Gleicher Artikel oder gleiches Bauteil genügt nicht; alle Bedingungen müssen gelten:
+      * die Titelzeile trägt weder Kennung noch Geltung (Zeitraum, Modelljahr, Betroffenheit);
+      * alle übrigen Rückrufsätze mit Aktion nennen dieselbe Kennung (genau EINE konkrete Aktion, kein weiterer
+        Hinweis ohne Kennung);
+      * ihr Bauteil ist gleich oder die allgemeine Form des konkreten ("Airbag" zu "Fahrerairbag", nie umgekehrt);
+      * ausser Marke, Modell, Bauteil, Generationsnummer und Quellenangabe sagt der Titel nichts Eigenes."""
+    kopf = (titel or "").strip().rstrip(".!?")
+    zeile = next((s for s in saetze if kopf and s.strip().rstrip(".!?") == kopf), None)
+    if (zeile is None or _rueckruf_referenz(zeile) or _zeitraum_aussage(zeile) or _modelljahr_satz(zeile)
+            or _RE_BETROFFEN.search(zeile) or _aktions_schluessel(zeile, vokabular) is None):
+        return None
+    rest = [s for s in saetze if s != zeile and not _ist_rueckblick(s)]
+    konkret = [s for s in rest if _aktions_schluessel(s, vokabular)]
+    kennungen = {_aktions_schluessel(s, vokabular) for s in konkret}
+    if len(kennungen) != 1 or not next(iter(kennungen)).startswith("ref:"):
+        return None
+    teil = _rueckruf_teil(zeile, vokabular)
+    if not teil or not all(_rueckruf_teil(s, vokabular).endswith(teil) for s in konkret):
+        return None
+    ohne_quelle = zeile.split("|")[0]
+    eigenes = {w for w in _inhaltstokens(ohne_quelle, marke, modell, teil)
+               if not w.isdigit() and w != "wegen" and w not in _marke_tokens(marke)}
+    return None if eigenes else zeile
+
+
+def _geltung_aus_saetzen(saetze: list[str], baujahr: int | None) -> tuple[bool | None, str | None, tuple | None]:
+    """Zeitliche Geltung EINER Aktion aus ihren gebundenen Sätzen (Produktion, Auslieferung, Modelljahr getrennt, s.
+    `_geltung_satz`). Varianten (Hubraum, Leistung, Antrieb ...) prüft `recall_filter.rueckruf_scope` über den
+    `scope_text` derselben Aktion -- mit Beleganforderung am Fahrzeug."""
+    # Wie bisher nur Sätze mit Betroffenheits-/Produktionsbezug; den Aktionssatz selbst prüft der Aufrufer zusätzlich.
+    urteile = [_geltung_satz(s, baujahr) for s in saetze
+               if _RE_BETROFFEN.search(s) and not _RE_NICHT_BETROFFEN.search(s)]
+    deckend = [z for p, z, _g in urteile if p is True]
+    widerspruch = [(z, g) for p, z, g in urteile if p is False]
+    if baujahr and widerspruch and not deckend:
+        return False, widerspruch[0][1], widerspruch[0][0]
     if deckend:
         return True, None, deckend[0]
     return None, None, None
@@ -6718,7 +6931,7 @@ from app.recall_event_matching import MIN_GLEICHHEIT_TOKENS as _MIN_GLEICHHEIT_T
 # Generische, kleine Regex für die üblichen deutschen Bezeichnungen einer
 # Rückruf-/Kampagnenkennung — keine Fahrzeug-/Marken-/Bauteil-Sonderliste.
 _RE_RUECKRUF_REFERENZ = re.compile(
-    r"(?:referenznummer|r(?:ü|ue)ckrufcode|r(?:ü|ue)ckrufnummer|aktenzeichen|"
+    r"(?:referenznummer|referenzcode|kba-referenz|r(?:ü|ue)ckrufcode|r(?:ü|ue)ckrufnummer|aktenzeichen|"
     r"kampagnennummer|kampagnen-?nr\.?|vorgangsnummer|ref\.?-?nr\.?)\s*:?\s*"
     r"([A-Za-z0-9][A-Za-z0-9\-/]{1,19})", re.IGNORECASE)
 
@@ -6731,6 +6944,27 @@ def _rueckruf_referenz(claim: str) -> str | None:
     Meldungen nicht stillschweigend zu verschmelzen)."""
     m = _RE_RUECKRUF_REFERENZ.search(claim or "")
     return m.group(1).upper() if m else None
+
+
+# KCR-07 (Live-Runde 13.12., Golf 8): die Quelle sagt ausdrücklich "nicht um einen angeordneten Rückruf des
+# Kraftfahrt-Bundesamts, sondern um eine freiwillige Servicemaßnahme" -- ausgegeben wurde "Rückruf-Hinweis". Erkannt wird
+# nur die AUSDRÜCKLICHE Einordnung im Quelltext, nie aus Bauteil oder Titel geraten.
+_RE_SERVICEAKTION = re.compile(
+    r"freiwillig\w*\s+(?:software-?\s*)?(?:service\w*|kundendienst\w*|werkstatt\w*|update\w*|nachbesserung\w*)"
+    r"|nicht\s+um\s+einen\s+(?:\w+\s+){0,2}?(?:angeordneten|beh(?:ö|oe)rdlich\w*|amtlich\w*|verpflichtend\w*)\s+r(?:ü|ue)ckruf"
+    r"|kein(?:en)?\s+(?:\w+\s+){0,1}?(?:angeordnete[nr]?|beh(?:ö|oe)rdlich\w*|amtlich\w*)\s+r(?:ü|ue)ckruf",
+    re.IGNORECASE)
+
+
+def _aktionsart(e: dict) -> str | None:
+    """"serviceaktion", wenn eine beitragende Quelle die Aktion ausdrücklich als freiwillige Service-/Kundendienst-
+    maßnahme bzw. als nicht behördlich angeordneten Rückruf einordnet -- und keine Quelle eine amtliche Kennung nennt."""
+    if e.get("referenzen"):
+        return None
+    for r in e.get("treffer") or ():
+        if _RE_SERVICEAKTION.search(f"{r.get('title') or ''}. {r.get('content') or ''}"):
+            return "serviceaktion"
+    return None
 
 
 def _rueckruf_kandidat_schluessel(kandidaten: dict, schluessel: str, url: str,
@@ -6769,6 +7003,12 @@ def _rueckruf_kandidat_schluessel(kandidaten: dict, schluessel: str, url: str,
     basis_blockiert = False
     for key, e in kandidaten.items():
         if not any((t.get("url") or "") == url for t in e.get("treffer") or ()):
+            # KCR-07: über Quellen hinweg führte allein der gleiche Bauteilschlüssel zusammen -- auch zwei Kampagnen mit
+            # ausdrücklich VERSCHIEDENER Kennung (11111R/22222R). Ein Kennungskonflikt verhindert das jetzt auch hier;
+            # gleiche oder fehlende Kennung bleibt beim bisherigen Zusammenführen (echte Duplikate, Belege bleiben).
+            andere = [x for x in (e.get("referenzen") or []) if x]
+            if key == schluessel and referenz and andere and referenz not in andere:
+                basis_blockiert = True
             continue
         vorhandene_referenzen = [r for r in (e.get("referenzen") or []) if r]
         konflikt = bool(referenz and vorhandene_referenzen and referenz not in vorhandene_referenzen)
@@ -7275,11 +7515,16 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
             if not ok_x:
                 continue
             text_x = f"{r.get('title') or ''}. {r.get('content') or ''}"
-            passt_x, _grund_x, _fenster_x = _artikel_geltung(text_x, baujahr, hubraum, leistung_ps)
-            if passt_x is not False:
+            # KCR-07 (Nachauftrag): ausgeschlossen ist nur die Aktion, deren EIGENE gebundene Geltung widerspricht.
+            bindung_x, _rb_x = _aktionsbindung(_rueckruf_saetze(text_x), vokabular)
+            ausgeschlossen_x = {k for k, gs in bindung_x.items()
+                                if _geltung_aus_saetzen(gs, baujahr)[0] is False}
+            if not ausgeschlossen_x:
                 continue
             for satz_x in _saetze(text_x):
                 if not any(w in _norm(satz_x) for w in _RUECKRUF_WORTE):
+                    continue
+                if _aktions_schluessel(satz_x, vokabular) not in ausgeschlossen_x:
                     continue
                 voc_x = [(m, s) for m, s in vokabular.items() if m in _norm(satz_x)][:1]
                 muster_x, schluessel_x = voc_x[0] if voc_x else (None, None)
@@ -7307,12 +7552,13 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
             abgelehnt.append({"url": url, "kategorie": kategorie, "grund": "andere_generation"})
             continue
         artikel_passt, artikel_fenster = None, None
+        bindung, rueckblicke, schlagzeile = {}, set(), None
         if kategorie == "rueckruf":
-            artikel_passt, grund_a, artikel_fenster = _artikel_geltung(
-                f"{r.get('title') or ''}. {r.get('content') or ''}", baujahr, hubraum, leistung_ps)
-            if artikel_passt is False:
-                abgelehnt.append({"url": url, "kategorie": kategorie, "grund": grund_a})
-                continue
+            # KCR-07 (Nachauftrag): Zeitfenster und Variantenbedingungen gelten je belegter Aktion
+            # (`_aktionsbindung`), nicht für den ganzen Artikel.
+            saetze_r = _rueckruf_saetze(f"{r.get('title') or ''}. {r.get('content') or ''}")
+            schlagzeile = _schlagzeile_zur_aktion(r.get("title"), saetze_r, vokabular, marke, modell)
+            bindung, rueckblicke = _aktionsbindung([s for s in saetze_r if s != schlagzeile], vokabular)
         # RC-W3 (Release-Risiko 1): die obere 300-Zeichen-Grenze von `_saetze()`
         # verwarf einen realistischen, langen Multi-Claim-Satz VOLLSTÄNDIG,
         # bevor die Claim-Segmentierung ihn überhaupt sehen konnte — nur für
@@ -7550,15 +7796,45 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                                       "grund": "wartung_technische_bedingung_offen",
                                       "satz": claim[:120]})
                     continue
-                z = _zeitraum_aussage(claim) if kategorie != "wartung" else None
-                passt = _im_zeitraum(baujahr, z)
+                grund_satz = None
+                gebunden: list[str] = []
+                if kategorie == "rueckruf":
+                    if claim == schlagzeile:
+                        abgelehnt.append({"url": url, "kategorie": kategorie,
+                                          "grund": "rueckruf_schlagzeile_zur_aktion", "satz": claim[:120]})
+                        continue
+                    if claim in rueckblicke:
+                        abgelehnt.append({"url": url, "kategorie": kategorie,
+                                          "grund": "rueckruf_rueckblick_ohne_aktionsbeleg", "satz": claim[:120]})
+                        continue
+                    gebunden = bindung.get(_aktions_schluessel(claim, vokabular) or "", []) or [claim]
+                    # Nennt der Aktionssatz selbst eine Geltung (Fenster/Modelljahr), gilt nur sie -- die Satzprüfung
+                    # unten entscheidet mit ihrem Grund "baujahr_ausserhalb". Sonst gelten die übrigen, an dieselbe
+                    # Aktion gebundenen Sätze (z. B. "Betroffen sind ..." im Nachbarsatz).
+                    if _zeitraum_aussage(claim) is not None or _modelljahr_satz(claim):
+                        artikel_passt, grund_a, artikel_fenster = None, None, None
+                    else:
+                        artikel_passt, grund_a, artikel_fenster = _geltung_aus_saetzen(
+                            [g_s for g_s in gebunden if g_s != claim], baujahr)
+                    if artikel_passt is False:
+                        abgelehnt.append({"url": url, "kategorie": kategorie, "grund": grund_a,
+                                          "satz": claim[:120]})
+                        continue
+                    # KCR-07: Produktion, Auslieferung und Modelljahr getrennt (s. `_geltung_satz`).
+                    passt, z, grund_satz = _geltung_satz(claim, baujahr)
+                else:
+                    z = _zeitraum_aussage(claim) if kategorie != "wartung" else None
+                    passt = _im_zeitraum(baujahr, z)
                 if en_info is not None:
                     z, passt = en_info["z"], en_info["passt"]    # bereits in `_en_aussage_pruefen` geprueft
                 if passt is None and artikel_passt is True:
                     # Das Claim-Segment selbst nennt kein Fenster, der Artikel schon.
                     passt, z = True, artikel_fenster
                 if passt is False:
-                    abgelehnt.append({"url": url, "kategorie": kategorie, "grund": "baujahr_ausserhalb",
+                    abgelehnt.append({"url": url, "kategorie": kategorie,
+                                      "grund": (grund_satz if grund_satz in ("baujahr_ausserhalb_modelljahr",
+                                                                             "baujahr_nach_auslieferung")
+                                                else "baujahr_ausserhalb"),
                                       "satz": claim[:120]})
                     continue
                 vage = _RE_VAGE.search(claim) if kategorie != "rueckruf" else None
@@ -7642,6 +7918,15 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                         eintrag["treffer"].append(r)
                     if passt is True and eintrag["passt"] is not True:
                         eintrag.update(aussage=claim, zeitraum=z, passt=True, vage=None)
+                    if kategorie == "rueckruf":
+                        # KCR-07: Geltungssätze DIESER Aktion (Scope-Grundlage, s. `scope_text`).
+                        for g_s in gebunden:
+                            if g_s not in eintrag.setdefault("gebunden", []):
+                                eintrag["gebunden"].append(g_s)
+                        if not eintrag.get("modelljahr"):
+                            # Ein (nicht widersprechendes) Modelljahr bleibt als offene Geltung sichtbar.
+                            eintrag["modelljahr"] = (_modelljahr_satz(claim) or _modelljahr_satz(" ".join(
+                                s for s in gebunden if _RE_BETROFFEN.search(s))))
                     if zeilen_scope is True:
                         # §4-Umsetzung (Auswahl, ENFAL-Reparaturpaket 2026-11):
                         # eine Zeile mit AUSDRÜCKLICHER Zielmodell-Nennung in
@@ -7686,6 +7971,9 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
         if e["vage"] and e["passt"] is not True:
             geltung, bereich = "unresolved", e["vage"]
             confidence = "niedrig"
+        if kategorie == "rueckruf" and e.get("modelljahr") and e["passt"] is not True and geltung is None:
+            # KCR-07: das Modelljahr laut Quelle ist kein Baujahr -- die Zugehörigkeit bleibt offen.
+            geltung, bereich = "unresolved", f"Modelljahr {e['modelljahr']}"
         # SW-N19/E1: ein BEGRENZTER Bericht ("some owners ...") bleibt ein begrenzter Hinweis: niedrige Confidence, eigene
         # Beleglage, offene Achsen (Markt der Quelle, Baujahr/Ausführung) als bestehende Unsicherheitszustände.
         _en_i = (e.get("en_info") or {}).get(e["aussage"]) if kategorie == "schwachstelle" else None
@@ -7708,9 +7996,9 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
             # desselben Artikels stehen (siehe `_artikel_geltung`, dieselbe Ursache).
             # Alle betroffenheits-tragenden Saetze aller beitragenden Treffer bilden
             # deshalb die normalisierte Scope-Grundlage.
-            scope_saetze = [s for r in e["treffer"]
-                            for s in _rueckruf_saetze(f"{r.get('title') or ''}. {r.get('content') or ''}")
-                            if _RE_BETROFFEN.search(s)]
+            # KCR-07 (Nachauftrag): nur die an DIESE Aktion gebundenen Sätze, nicht alle Betroffenheitssätze aller
+            # beitragenden Artikel (dort stehen auch Fenster und Varianten anderer Aktionen).
+            scope_saetze = [s for s in (e.get("gebunden") or []) if _RE_BETROFFEN.search(s)]
             scope_text = " ".join(scope_saetze)[:2000] or None
             # RC-W1: ohne Scope-Match UND ohne jede Scope-Information (kein
             # betroffenheits-tragender Satz in irgendeiner beitragenden
@@ -7728,6 +8016,7 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
             applicability = "vehicle_possible" if e["passt"] is True else "series_only"
         else:
             applicability = None
+        aktionsart = _aktionsart(e) if kategorie == "rueckruf" else None
         # Rückruf-Doppelzählung (Fortsetzungsauftrag): wurden mehrere Bauteil-
         # begriffe derselben Aktion gebündelt (`_rueckruf_kandidat_schluessel`),
         # zeigt EIN WebFakt/Insight beide Begriffe an, statt den zweiten
@@ -7773,6 +8062,7 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
             technische_bedingung=technik_bedingung,
             technische_bedingung_status="unresolved" if technik_bedingung else None,
             taetigkeit=taetigkeit,
+            aktionsart=aktionsart,
         ))
         if kategorie == "wartung":
             _wartung_explizit.append(bool(e.get("zeile_explizit_zugeordnet")))

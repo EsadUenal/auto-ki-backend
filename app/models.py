@@ -581,6 +581,12 @@ class Insight(BaseModel):
     # Wechsel noch automatisch eine Prüfung) -- nur das, was der Quellsatz
     # selbst durch ein Verb/eine Formulierung tatsächlich belegt.
     taetigkeit: str | None = None
+    # KCR-07: nur Web-Rückrufe. "serviceaktion" = die Quelle ordnet die Aktion ausdrücklich als freiwillige
+    # Service-/Kundendienstmaßnahme ein, nicht als behördlich angeordneten Rückruf. None = keine solche Einordnung.
+    aktionsart: str | None = None
+    # KCR-07 (Nachauftrag): nur Web-Rückrufe. Variantenwiderspruch, der nur auf der Angabe beruht (Formular/Inserat,
+    # am Fahrzeug nicht belegt): die Aktion bleibt sichtbar, Anwendbarkeit offen; hier steht der Konflikt.
+    variantenkonflikt: str | None = None
     # Nur DB-Wartungs-Insights: der Intervalltext der DB-Zeile (`kritische_wartung.intervall`) UNVERÄNDERT, als
     # strukturierter Träger. Die Laufleistungsauswertung liest ihn von hier und nicht aus dem nutzerseitigen
     # Formulierungstext der `beschreibung` (der je nach Prüfstatus anders lautet). None = ältere Antwort oder
@@ -668,6 +674,10 @@ class Kaufaktion(BaseModel):
     schweregrad: str | None = None     # nur wo aus der DB vorhanden (Baureihen-Schwachstelle)
     kostenhinweis: str | None = None   # nur wo `kosten_ca` einen echten Betrag enthält
     rang: int = 0                      # deterministischer Sortierwert (höher = wichtiger)
+    # UI-03: True, wenn Titel/Text auf einer ausdrücklichen Inseratangabe beruhen -- auch wenn die Aktion an einem
+    # Datenbank-Wartungspunkt hängt ("Gibt es eine Rechnung zum laut Inserat ... angegebenen Wechsel ..."). Die
+    # Herkunftsanzeige nennt dann die Inseratangabe statt nur den Datenbankabgleich.
+    inseratangabe: bool = False
 
 
 class Pruefliste(BaseModel):
@@ -877,6 +887,8 @@ class WebFakt(BaseModel):
     # kategorie=="wartung"), von app/evidence.py unverändert an das Insight
     # durchgereicht.
     taetigkeit: str | None = None
+    # KCR-07: s. Insight-Feld gleichen Namens (nur kategorie=="rueckruf").
+    aktionsart: str | None = None
 
 
 class TechnischeRecherche(BaseModel):

@@ -605,6 +605,8 @@ RECALL_STATE_AUS_APPLICABILITY = {
 }
 
 _RE_SCOPE_PS = re.compile(r"\b(\d{2,3})\s*PS\b", re.I)
+# KCR-07: Sätze mit ausdrücklicher Ausnahme begründen keine Variantenbedingung.
+_RE_SCOPE_AUSNAHME = re.compile(r"nicht\s+betroffen|nicht\s+betrifft|ausgenommen|\bau(?:ß|ss)er\b", re.I)
 _RE_SCOPE_KW = re.compile(r"\b(\d{2,3})\s*kW\b", re.I)
 _RE_SCOPE_HUBRAUM = re.compile(
     r"\b(\d[.,]\d)\s*(?:-?\s*l(?:iter)?\b|tsi|tfsi|tdi|turbo|cdti|dci|hdi|crdi|t-?gdi|ecoboost"
@@ -769,10 +771,27 @@ def _klassen_scope_pruefen(sc: dict, fuel, powertrains, identity) -> tuple[bool 
     return klassen_scope_passt(klassen, sc["generisch"], powertrains), name
 
 
-def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
+# KCR-07 (Nachauftrag 13.12.): Präfix der Begründung, wenn ein Widerspruch NUR zur Angabe besteht (Formular/Inserat,
+# Referenz-/Webzuordnung), nicht zum belegten Fahrzeug. `app/evidence.py` liest ihn für den sichtbaren Konflikthinweis.
+KONFLIKT_NUR_ANGABE = "Widerspruch nur zur Angabe, am Fahrzeug nicht belegt: "
+
+
+def _am_fahrzeug_belegt(identity, feld: str) -> bool:
+    """Dieselbe Beleganforderung wie beim belegten Kampagnen-Geltungsbereich (KCR-01,
+    `app/rueckruf_geltungsbereich._belegstufe`): nur FIN/Fahrzeugdokument belegen das konkrete Fahrzeug."""
+    from app.rueckruf_geltungsbereich import _belegstufe
+    return _belegstufe(identity, feld) == "fahrzeug"
+
+
+def rueckruf_scope(r: dict, identity, *, ausschluss_nur_mit_fahrzeugbeleg: bool = False) -> tuple[str, str | None]:
     """Varianten-Scope eines Rückrufs gegen die kanonische Identität.
 
     Rückgabe (recall_state, begründung). Siehe Kommentar oben.
+
+    `ausschluss_nur_mit_fahrzeugbeleg` (KCR-07, nur Web-Rückrufe, `app/evidence.py`): ein Variantenwiderspruch schließt
+    nur aus, wenn das betroffene Merkmal am Fahrzeug belegt ist. Beruht er nur auf der Angabe (Formular/Inserat oder
+    deren Referenzzuordnung), bleibt die Aktion sichtbar: UNKNOWN mit Begründung `KONFLIKT_NUR_ANGABE` + Konflikt.
+    Ohne den Schalter (KBA-Pfad) unverändert.
 
     Root-Cause-Audit RC-2/RC-3: `eingrenzung_amtlich` (additive Spalte, siehe
     `app/database.py::_migrate_schema`) fließt ab sofort in den gescannten
@@ -784,6 +803,14 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
                                                   "scope_text", "eingrenzung_amtlich"))
     passt_explizit: list[str] = []
     offen: list[str] = []
+    konflikte: list[str] = []
+
+    def ausschluss(feld: str, grund: str) -> bool:
+        """True = endgültig ausschließen; sonst wird der Konflikt vermerkt und die Prüfung läuft weiter."""
+        if not ausschluss_nur_mit_fahrzeugbeleg or _am_fahrzeug_belegt(identity, feld):
+            return True
+        konflikte.append(grund)
+        return False
 
     # Leistung
     ps_scope = set(r.get("scope_leistung_ps") or []) or _scope_zahlen(_RE_SCOPE_PS, text)
@@ -795,8 +822,10 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
         if ps is None:
             offen.append("Leistung")
         elif not any(abs(int(ps) - s) <= 3 for s in ps_scope):
-            return RECALL_NOT_APPLICABLE, (f"Rückruf nennt {', '.join(str(s) for s in sorted(ps_scope))} PS; "
-                                           f"das Fahrzeug hat {ps} PS")
+            _g = (f"Rückruf nennt {', '.join(str(s) for s in sorted(ps_scope))} PS; "
+                  f"das Fahrzeug hat {ps} PS")
+            if ausschluss("horsepower", _g):
+                return RECALL_NOT_APPLICABLE, _g
         else:
             passt_explizit.append("Leistung")
 
@@ -808,8 +837,10 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
         if not hub:
             offen.append("Hubraum")
         elif hub not in hub_scope:
-            return RECALL_NOT_APPLICABLE, (f"Rückruf nennt {', '.join(sorted(hub_scope))} l Hubraum; "
-                                           f"das Fahrzeug hat {hub} l")
+            _g = (f"Rückruf nennt {', '.join(sorted(hub_scope))} l Hubraum; "
+                  f"das Fahrzeug hat {hub} l")
+            if ausschluss("engine_name", _g):
+                return RECALL_NOT_APPLICABLE, _g
         else:
             passt_explizit.append("Hubraum")
 
@@ -830,8 +861,10 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
         if not moegliche:
             offen.append("Motorcode")
         elif not any(_code_passt(mc, c) for mc in moegliche for c in codes):
-            return RECALL_NOT_APPLICABLE, (f"Rückruf nennt Motorcode(s) {', '.join(sorted(codes))}; "
-                                           f"das Fahrzeug: {', '.join(c for c in moegliche if c not in (fe.get('widerlegt_values') or []))}")
+            _g = (f"Rückruf nennt Motorcode(s) {', '.join(sorted(codes))}; "
+                  f"das Fahrzeug: {', '.join(c for c in moegliche if c not in (fe.get('widerlegt_values') or []))}")
+            if ausschluss("engine_code", _g):
+                return RECALL_NOT_APPLICABLE, _g
         elif eigener and any(_code_passt(eigener, c) for c in codes):
             passt_explizit.append("Motorcode")
         else:
@@ -865,7 +898,9 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
         if fuel is None:
             offen.append("Kraftstoff")
         elif fuel not in fuel_scope:
-            return RECALL_NOT_APPLICABLE, f"Rückruf betrifft {'/'.join(sorted(fuel_scope))}-Varianten"
+            _g = f"Rückruf betrifft {'/'.join(sorted(fuel_scope))}-Varianten; das Fahrzeug: {fuel}"
+            if ausschluss("fuel", _g):
+                return RECALL_NOT_APPLICABLE, f"Rückruf betrifft {'/'.join(sorted(fuel_scope))}-Varianten"
         else:
             passt_explizit.append("Kraftstoff")
 
@@ -888,7 +923,9 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
         fuel_id, powertrains_id = _fahrzeug_achsen(None, identity=identity)
         ok, begr = _klassen_scope_pruefen(_sc, fuel_id, powertrains_id, identity)
         if ok is False:
-            return RECALL_NOT_APPLICABLE, f"Rückruf nennt {begr} als Bedingung; die erkannte Antriebsart passt nicht"
+            _g = f"Rückruf nennt {begr} als Bedingung; die erkannte Antriebsart passt nicht"
+            if ausschluss("powertrain", _g):
+                return RECALL_NOT_APPLICABLE, _g
         if ok is None:
             offen.append("Antriebsart")
         else:
@@ -902,8 +939,26 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
     from app.ausstattung_praesenz import ABSENT, PRESENT as P_PRESENT, UNKNOWN as P_UNKNOWN, praesenz
     zustand, abh, bez = praesenz(f"{r.get('mangel') or ''} {eingr_amtlich}", identity,
                                  r.get("_ausstattung"), r.get("_freitext"))
+    from app.ausstattung_praesenz import _ATTR_FELD
     if zustand == ABSENT:
-        return RECALL_NOT_APPLICABLE, f"Rückruf betrifft Fahrzeuge mit {abh.klasse}; nicht verbaut"
+        _g = f"laut Quelle nur Fahrzeuge mit {abh.klasse}" + (f" („{bez}“)" if bez and bez != abh.klasse else "") \
+            + "; laut Angabe nicht verbaut"
+        # Ausstattung: ABSENT kommt nur aus dem Inserattext ("ohne ...") und ist nie ein Fahrzeugbeleg.
+        if ausschluss(_ATTR_FELD.get(abh.art, "ausstattung"), _g):
+            return RECALL_NOT_APPLICABLE, f"Rückruf betrifft Fahrzeuge mit {abh.klasse}; nicht verbaut"
+    # KCR-07 (Live-Runde 13.12., Duster): nur Web-Rückrufe tragen `scope_text` (die betroffenheits-tragenden Sätze des
+    # Artikels). "Betroffen sind Dacia Duster 4x4-Modelle ... mit Schaltgetriebe" nennt ZWEI Fahrzeugeigenschaften;
+    # `praesenz()` oben liest nur die erste Abhängigkeit des Anzeigesatzes. Jede genannte Eigenschaft, die am Fahrzeug
+    # belegt fehlt, ist ein Variantenwiderspruch. Sätze mit ausdrücklicher Ausnahme ("nicht betroffen") zählen nicht.
+    if r.get("scope_text"):
+        from app.ausstattung_praesenz import attribut_widerspruch
+        geltung = " ".join(s for s in re.split(r"(?<=[.!?])\s+", str(r.get("scope_text")))
+                           if not _RE_SCOPE_AUSNAHME.search(s))
+        for abh_w, bez_w in attribut_widerspruch(geltung, identity):
+            _merkmal = abh_w.klasse + (f" („{bez_w}“)" if bez_w and bez_w != abh_w.klasse else "")
+            _g = f"laut Quelle nur Fahrzeuge mit {_merkmal}; laut Angabe nicht vorhanden"
+            if ausschluss(_ATTR_FELD[abh_w.art], _g):
+                return RECALL_NOT_APPLICABLE, f"Rückruf betrifft laut Quelle Fahrzeuge mit {bez_w or abh_w.klasse}; passt nicht"
     if zustand == P_UNKNOWN and abh is not None:
         offen.append(abh.klasse)
     # Release-Hardening: bestätigt vorhandene Ausstattung durfte die Applicability
@@ -939,6 +994,8 @@ def rueckruf_scope(r: dict, identity) -> tuple[str, str | None]:
     #   mind. eine Dimension offen                -> UNKNOWN (nie staerker)
     #   keine offen, mind. eine passt_explizit     -> VARIANT_POSSIBLE
     #   keine offen, keine passt_explizit          -> SERIES_RELEVANT
+    if konflikte:
+        return RECALL_UNKNOWN, KONFLIKT_NUR_ANGABE + "; ".join(dict.fromkeys(konflikte))
     if offen:
         return RECALL_UNKNOWN, "Variantenbedingung nicht prüfbar: " + ", ".join(offen)
     if passt_explizit:

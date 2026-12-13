@@ -190,6 +190,8 @@ _R_WEB_SCHWACH       = 560
 # Dringlichkeit eines fahrzeugspezifisch belegten Befunds auf.
 _R_WEB_SCHWACH_UNRESOLVED = 420
 _R_WEB_WARTUNG       = 500
+# KCR-07 (Nachauftrag): freiwillige Serviceaktion laut Quelle -- kein Sicherheitsrückruf, Rang wie eine Web-Wartung.
+_R_WEB_SERVICEAKTION = 500
 # Basis-Punkte liegen als Band UNTERHALB jeder fahrzeugspezifischen Aktion und
 # behalten innerhalb ihres Katalogs die dort definierte fachliche Reihenfolge
 # (rang = _R_BASIS - Position). Würde man beide Ebenen je zusammenführen, stünde
@@ -969,6 +971,7 @@ def _kba_ref(i: Insight) -> str | None:
 
 # SW-N19-A: Herkunft der Fragen, die ein Überlauf des Verkäuferfragen-Limits nicht ersatzlos verlieren darf.
 _PROBLEM_KATEGORIEN = ("schwachstelle", "web_schwachstelle", "motorproblem")
+_RUECKRUF_KATEGORIEN = ("rueckruf", "web_rueckruf", "web_serviceaktion")
 
 
 class _Sammler:
@@ -1163,11 +1166,16 @@ class _Sammler:
         erschien. Die Aktion bleibt UNVERÄNDERT (Fragetext, Wortlaut mit Vorbehalten, evidence_ids, Kategorie, Rang); nur
         ihr Typ wechselt auf Basis, weil sie nicht zu den sechs Einzelaktionen zählt. Mehrere Bauteile unter einem Schlüssel
         gehen wie in `liste()` mit ("Gilt auch für ...")."""
-        if bereich != VERKAEUFERFRAGEN:
+        if bereich not in (VERKAEUFERFRAGEN, DOKUMENTE):
             return []
         out: list[Kaufaktion] = []
         for a in self.gekappt(bereich):
-            if a.kategorie not in _PROBLEM_KATEGORIEN:
+            # KCR-08 (Live-Runde 13.12., Duster): auch Rückrufe und ausdrückliche Bauteilangaben des Inserats
+            # (Zahnriemen-Nachweis fehlt) gingen bei voller Liste ersatzlos verloren -- in Fragen UND Unterlagen.
+            # Problemfragen bleiben wie bisher auf die Verkäuferfragen beschränkt.
+            erhalten = (a.kategorie in _RUECKRUF_KATEGORIEN or a.id.split("-", 1)[1].startswith("bauteil-inserat-")
+                        or (bereich == VERKAEUFERFRAGEN and a.kategorie in _PROBLEM_KATEGORIEN))
+            if not erhalten:
                 continue
             text = a.aktion + self._gilt_auch(bereich, a.id.split("-", 1)[1])
             out.append(a.model_copy(update={"typ": TYP_BASIS, "aktion": text,
@@ -2210,17 +2218,45 @@ def _aus_web_evidence(s: _Sammler, insights: list[Insight]) -> None:
         if art == "rueckruf":
             from app.fin_hinweis import recall_handlung, recall_status
             handlung = recall_handlung(i.recall_status or recall_status(i.applicability))
-            s.add(VERKAEUFERFRAGEN, f"rueckruf-web-{schluessel}",
-                  falls + "Wurde anhand der FIN geprüft, ob dieses Fahrzeug von der gemeldeten "
-                          "Rückrufaktion betroffen ist?",
-                  "Eine Webrecherche nennt für dieses Modell eine Rückrufaktion. "
-                  "Ob dieses Fahrzeug betroffen ist, ist offen. " + handlung,
-                  _R_WEB_RUECKRUF, evidence_ids=[i.id], kategorie="web_rueckruf",
-                  gruppe="Rückrufaktion")
-            s.add(DOKUMENTE, f"rueckruf-web-{schluessel}",
-                  falls + "Rückrufstatus über die FIN prüfen lassen",
-                  handlung,
-                  _R_WEB_RUECKRUF, evidence_ids=[i.id], kategorie="web_rueckruf",
+            # KCR-07 (Live-Runde 13.12., Duster): drei verschiedene Web-Aktionen ergaben drei wortgleiche Fragen
+            # ("… von der gemeldeten Rückrufaktion betroffen ist?") -- und zwei Aktionen derselben Prüfklasse fielen
+            # unter einem Schlüssel zusammen. Je Web-Rückruf-Insight jetzt EIN eigener Schlüssel; Frage und Unterlage
+            # nennen das Bauteil der Aktion. Echte Duplikate sind bereits EIN Insight (app/technical_research.py).
+            nr = i.id.rsplit("-", 1)[-1]
+            name = (bauteil or "").strip()
+            # Zwei Kampagnen zum selben Bauteil bleiben über ihre in der Quelle genannte Kennung unterscheidbar.
+            from app.technical_research import _rueckruf_referenz
+            ref = _rueckruf_referenz(i.beschreibung or "")
+            zu = (f" zu „{name}“" if name else "") + (f" (Kennung laut Quelle: {ref})" if ref else "")
+            service = getattr(i, "aktionsart", None) == "serviceaktion"
+            if service:
+                frage = f"Wurde anhand der FIN geprüft, ob dieses Fahrzeug von der freiwilligen Serviceaktion{zu} betroffen ist?"
+                text = ("Eine Webrecherche nennt für dieses Modell eine freiwillige Serviceaktion des Herstellers; laut "
+                        "Quelle ist das kein behördlich angeordneter Rückruf. Ob dieses Fahrzeug betroffen ist, ist "
+                        "offen. " + handlung)
+                dok_titel = f"Status der Serviceaktion{zu} über die FIN prüfen lassen"
+            else:
+                frage = f"Wurde anhand der FIN geprüft, ob dieses Fahrzeug von der gemeldeten Rückrufaktion{zu} betroffen ist?"
+                text = ("Eine Webrecherche nennt für dieses Modell eine Rückrufaktion. "
+                        "Ob dieses Fahrzeug betroffen ist, ist offen. " + handlung)
+                dok_titel = f"Rückrufstatus{zu} über die FIN prüfen lassen"
+            konflikt = getattr(i, "variantenkonflikt", None)
+            if konflikt:
+                # KCR-07 (Nachauftrag): Widerspruch nur zur Angabe -> zuerst die verbaute Variante klären.
+                zusatz = (f" Laut Quelle gilt die Aktion nur für bestimmte Varianten; das widerspricht der Angabe "
+                          f"({konflikt}), die am Fahrzeug nicht belegt ist. Zuerst die verbaute Variante klären "
+                          "(Fahrzeugschein, FIN).")
+                text += zusatz
+                handlung += zusatz
+            # KCR-07 (Nachauftrag): eine freiwillige Serviceaktion ist kein Sicherheitsrückruf -- eigener, niedrigerer
+            # Rang und eigene Kategorie (sie wird nicht als "Rückrufstatus per FIN klären" zum wichtigsten Punkt).
+            rang_w, kat_w = ((_R_WEB_SERVICEAKTION, "web_serviceaktion") if service
+                             else (_R_WEB_RUECKRUF, "web_rueckruf"))
+            s.add(VERKAEUFERFRAGEN, f"rueckruf-web-{schluessel}-{nr}", falls + frage, text,
+                  rang_w, evidence_ids=[i.id], kategorie=kat_w,
+                  gruppe="Serviceaktion" if service else "Rückrufaktion")
+            s.add(DOKUMENTE, f"rueckruf-web-{schluessel}-{nr}", falls + dok_titel, handlung,
+                  rang_w, evidence_ids=[i.id], kategorie=kat_w,
                   gruppe="Prüfungen und Wartung")
             continue
 
@@ -2621,6 +2657,9 @@ def _aus_bauteilangaben(s: _Sammler, req) -> None:
                 aktion.aktion = f"{text} Hinterlegte Datenangabe zum Bezug: {aktion.aktion}"
                 aktion.rang = max(aktion.rang, _R_ANGABE_FEHLT + 40)
                 aktion.prioritaet = _prioritaet(aktion.rang)
+                # UI-03 (Passat): Titel und Text beruhen jetzt auf der Inseratangabe, der Punkt hängt aber weiter am
+                # DB-Wartungsinsight -- ohne Kennzeichen zeigte die Oberfläche nur "Grundlage: Datenbankabgleich".
+                aktion.inseratangabe = True
                 getroffen = True
         if getroffen:
             continue
@@ -2629,6 +2668,9 @@ def _aus_bauteilangaben(s: _Sammler, req) -> None:
               kategorie="inserat", gruppe="Angaben aus dem Inserat")
         s.add(DOKUMENTE, schluessel, dok_titel, dok_text, _R_DOKUMENT_STANDARD + 30,
               kategorie="inserat", gruppe="Angaben aus dem Inserat")
+        for bereich in (VERKAEUFERFRAGEN, DOKUMENTE):
+            if schluessel in s._pro_bereich[bereich]:
+                s._pro_bereich[bereich][schluessel].inseratangabe = True
 
 
 def _aus_inserat(s: _Sammler, req, hu=None) -> None:
