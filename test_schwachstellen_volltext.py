@@ -399,9 +399,14 @@ async def pfad():
           "(angefordert != geliefert)", sw(r1b) == [] and "Wasserpumpe" not in sichtbar(r1b))
     # 3) Anfragefolge/Extract: Anforderung nur fuer Schwachstellen-Anfragen, kein Extract fuer diese Treffer
     sw_calls = [c for c in calls1 if "bekannte Probleme Schwachstellen" in c[0] or "Gebrauchtwagen Test TÜV" in c[0]]
-    andere = [c for c in calls1 if c not in sw_calls]
-    check("E3 Seitentext wird nur fuer die beiden Schwachstellen-Anfragen angefordert, fuer alle anderen nicht",
-          len(sw_calls) == 2 and all(c[1] for c in sw_calls) and not any(c[1] for c in andere), str(calls1))
+    # KCR-07 (Live 18.12.2026): auch die beiden Rückrufanfragen fordern den Seitentext an -- der Geltungsbereich
+    # eines Rückrufs (Antrieb, Bauzeitraum) steht oft außerhalb des Suchauszugs. Weiterhin kein zusätzlicher Aufruf.
+    rr_calls = [c for c in calls1 if "Rückruf" in c[0]]
+    andere = [c for c in calls1 if c not in sw_calls and c not in rr_calls]
+    check("E3 Seitentext wird nur fuer die beiden Schwachstellen- und die beiden Rückrufanfragen angefordert, "
+          "fuer alle anderen nicht",
+          len(sw_calls) == 2 and all(c[1] for c in sw_calls) and len(rr_calls) == 2 and all(c[1] for c in rr_calls)
+          and not any(c[1] for c in andere), str(calls1))
     check("E4 kein Extract-Aufruf fuer Schwachstellen-Treffer", HOCH not in ext1)
     # unveraenderte Folge: gleicher Szenario-Typ ohne Befund, mit/ohne Volltext -> identische Anfragefolge
     bare = [hit(HOCH, "Lexus RC F Gebrauchtwagen", snip, FUELL + BARE + "\n\n" + FUELL)]

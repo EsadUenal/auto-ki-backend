@@ -441,6 +441,111 @@ check("D3 Gegenprobe: „1.5 eTSI Mild-Hybrid“ gilt nicht für einen „1.5 TS
 idx, _ = werte_identitaet_aus(GEBUNDEN, tr._ziel("Volkswagen", "Golf", 2021, None, {}))
 check("D4 ohne Motorangabe unverändert die Seitenauswertung", idx.powertrain == "MHEV", str(idx.powertrain))
 
+
+# ══ E) KCR-16: Wartungsintervall nur bei eindeutiger Arbeit ═════════════════
+print("\n== E: KCR-16 Wartungsintervall-Zuordnung ==")
+# ÖFFENTLICH (Satz wörtlich aus der Live-Ausgabe 18.12., Quelle auto-motor-und-sport.de)
+WARTUNG_AMS = t("https://www.auto-motor-und-sport.de/verkehr/vw-wartungsintervalle-zwei-jahre/",
+                "VW-Wartungsintervalle: Mit dem Golf kommt ein neues Konzept",
+                "Bisher sieht das VW-Wartungskonzept neben dem oben genannten Ölwechselservice einen Intervall-Service "
+                "nach Intervallanzeige (spätestens nach zwei Jahren oder 30.000 km), einen Inspektions-Service nach drei "
+                "respektive später nach 2 Jahren oder alle 60.000 km sowie einen Bremsflüssigkeitswechsel nach drei "
+                "(später alle zwei Jahre) vor.")
+re1 = lauf(golf(), {"identitaet": GOLF_ID, "wartung": [WARTUNG_AMS]})
+ww = [i for i in re1.insights if i.kategorie == "web_wartung"]
+check("E1 kein Wartungspunkt mit falsch zugeordnetem Intervall (Ölwechselservice/Bremsflüssigkeit 30.000 km)",
+      not ww and not nirgends(re1, r"Ölwechselservice|Erstintervall 30\.000"), str([i.titel for i in ww]))
+check("E2 Grund protokolliert: Zuordnung mehrdeutig", "wartung_zuordnung_mehrdeutig" in gruende(r"wartungsintervalle"),
+      str(gruende(r"wartungsintervalle")))
+check("E3 Regression KCR-08: Ölservice-Frage 61.000 km bleibt",
+      "61.000 km (Ölservice)" in " ".join(a.titel for a in liste(re1, "verkaeuferfragen")))
+check("E4 Nebenbezug bestimmt die Arbeit nicht",
+      tr._ohne_nebenbezug("Neben dem Ölwechsel sollte der Zahnriemen alle 120.000 km gewechselt werden.").find("Ölwechsel") < 0)
+check("E5 ein Satz mit einer Arbeit und einem Intervall ist nicht mehrdeutig",
+      not tr._wartung_zuordnung_mehrdeutig("Der Zahnriemen sollte alle 120.000 km oder nach 6 Jahren gewechselt werden.",
+                                           tr._wartung_vokabular()))
+check("E6 zwei Arbeiten mit verschiedenen Kilometerintervallen sind mehrdeutig",
+      tr._wartung_zuordnung_mehrdeutig(WARTUNG_AMS["content"], tr._wartung_vokabular()))
+
+# ══ F) KCR-17: Überschrift + Datenblatt-Tabelle ergeben keinen Rückruf ═══════
+print("\n== F: KCR-17 Schein-Rückruf aus Tabellenzeile ==")
+ADAC_TABELLE = t("https://www.adac.de/rund-ums-fahrzeug/autokatalog/marken-modelle/dacia/duster/ii/300000/",
+                 "Dacia Duster Blue dCi 115 (01/18 - 12/21): Technische Daten | ADAC",
+                 "Gesamtgewicht | 1750 kg | | Zuladung | 470 kg | | Anhängelast gebremst 12% | 1100 kg | | "
+                 "Anhängelast ungebremst | 640 kg | | Gesamtzuggewicht | 2850 kg | | Stützlast | 50 kg | | Dachlast | 80 kg | "
+                 "[...] # Rückrufe & Mängel des Dacia Duster")
+DUSTER_ID_X = [t(f"https://{d}/dacia-duster-1-5-dci", "Dacia Duster 1.5 dCi im Test",
+                 "Der Dacia Duster 1.5 dCi 115 PS Diesel: der Dacia Duster 1.5 dCi leistet 115 PS.")
+               for d in ("www.autobild.de", "www.autozeitung.de", "www.auto-motor-und-sport.de")]
+rf = lauf(duster(), {"identitaet": DUSTER_ID_X, "rueckruf": [ADAC_TABELLE]})
+check("F1 kein Rückruf „Gebremst“ aus der Datenblatt-Tabelle", not web_aktionen(rf) and not nirgends(rf, r"Gebremst"),
+      str([i.titel for i in web_aktionen(rf)]))
+check("F2 Überschrift und Auslassung sind Satzgrenzen",
+      not any("Anhängelast" in x and "Rückrufe" in x for x in tr._saetze(ADAC_TABELLE["content"])),
+      str(tr._saetze(ADAC_TABELLE["content"])))
+ECHT = t(ADAC_TABELLE["url"], ADAC_TABELLE["title"], ADAC_TABELLE["content"] + " Der Rückruf für den Dacia Duster betrifft "
+         "den Fahrerairbag, Referenzcode 54321R: betroffen sind Fahrzeuge der Baujahre 2018 bis 2019.")
+rf2 = lauf(duster(), {"identitaet": DUSTER_ID_X, "rueckruf": [ECHT]})
+check("F3 Gegenprobe: ein echter Rückrufsatz nach der Überschrift bleibt erhalten",
+      any("54321R" in (i.beschreibung or "") for i in web_aktionen(rf2)), str([i.titel for i in web_aktionen(rf2)]))
+
+# ══ G) KCR-18: Katalogseite einer anderen Ausführung (Titelzeitfenster) ══════
+print("\n== G: KCR-18 Titelzeitfenster der Rückrufquelle ==")
+ADAC_ALT = t("https://www.adac.de/rund-ums-fahrzeug/autokatalog/marken-modelle/dacia/duster/i/200000/",
+             "Dacia Duster 1.6 16V LPG 105 Ice 4x2 (Benzinbetrieb) (07/13 - 11/13): Technische Daten, Bilder, Preise | ADAC",
+             "Der Rückruf für den Dacia Duster betrifft den Fahrerairbag, der Fahrerairbag öffnet eventuell nicht.")
+rg18 = lauf(duster(), {"identitaet": DUSTER_ID_X, "rueckruf": [ADAC_ALT]})
+check("G1 Seite einer Ausführung 07/13–11/13 liefert keinen Rückruf für Baujahr 2018",
+      not web_aktionen(rg18) and "titel_zeitfenster_ausserhalb" in gruende(r"duster/i/200000"),
+      f"{[i.titel for i in web_aktionen(rg18)]} {gruende(r'duster/i/200000')}")
+rg18b = lauf(duster(baujahr=2013, beschreibung=DUSTER_TEXT), {"identitaet": DUSTER_ID_X, "rueckruf": [ADAC_ALT]})
+check("G2 Gegenprobe: dieselbe Seite für Baujahr 2013 bleibt Rückrufquelle",
+      "titel_zeitfenster_ausserhalb" not in gruende(r"duster/i/200000"), str(gruende(r"duster/i/200000")))
+
+# ══ H) KCR-07 live: Geltung am Artikeltext, nicht am Suchauszug ══════════════
+print("\n== H: KCR-07 Rückrufgeltung am Originaltext (Tavily-Pfad) ==")
+AMS_4X4_URL = "https://www.auto-motor-und-sport.de/verkehr/dacia-duster-rueckruf-abs-und-esp-systeme-koennten-ausfallen/"
+# Auszug wörtlich wie live 18.12.; Originaltext = SYNTHETISCHE Zusammenfassung des öffentlichen Artikels (4x4, 2024)
+AUSZUG = ("Dieser Rückruf betrifft ausschließlich Fahrzeuge mit dem 6-Gang-Schaltgetriebe und ist mit dem Referenzcode "
+          "15066R beim Kraftfahrt-Bundesamt (KBA) gemeldet.")
+ORIGINAL = ("Dacia muss einen Rückruf für rund 3.000 Fahrzeuge der Modellreihe Duster 4x4 veranlassen. Betroffen sind "
+            "Dacia Duster 4x4-Modelle, die zwischen dem 19. Juni und dem 3. September 2024 mit Schaltgetriebe produziert "
+            "wurden. " + AUSZUG + " Betroffene Fahrzeuge: Dacia Duster 4x4 mit Schaltgetriebe, Bauzeitraum 19. Juni und "
+            "dem 3. September 2024.")
+
+
+class FakeTavilyRR(FakeTavily):
+    def __init__(self, runde1, nach, rr):
+        super().__init__(runde1, nach)
+        self.rr = rr
+
+    async def search(self, query, *, count=8, exclude_domains=None, include_domains=None, **kw):
+        if "Rückruf" in query:
+            self.calls.append((query, tuple(include_domains or ()), bool(kw.get("include_raw_content"))))
+            return [dict(x) for x in self.rr]
+        return await super().search(query, count=count, exclude_domains=exclude_domains,
+                                    include_domains=include_domains, **kw)
+
+
+f_h = FakeTavilyRR(RUNDE1 + NACH, [], [{"url": AMS_4X4_URL, "title": "Dacia Duster Rückruf: ABS- und ESP-Systeme "
+                                        "könnten ausfallen", "content": AUSZUG, "raw_content": ORIGINAL}])
+rh = recherche_duster(f_h)
+rr_calls = [c for c in f_h.calls if len(c) == 3]
+print("   H2 Ablehnungen:", sorted({a.get("grund") for a in rh.abgelehnte_fakten if "abs-und-esp" in str(a.get("url"))}))
+check("H1 Rückrufsuche fordert den Originaltext an (beide Anfragen)", rr_calls and all(c[2] for c in rr_calls),
+      str(rr_calls))
+check("H2 Duster 2WD 2018: 15066R (4x4, Produktion 2024) wird am Originaltext ausgeschlossen",
+      not [f for f in rh.fakten if f.kategorie == "rueckruf" and "15066R" in f.aussage]
+      and {"baujahr_ausserhalb", "baujahr_ausserhalb_artikel"} & {a.get("grund") for a in rh.abgelehnte_fakten if "abs-und-esp" in str(a.get("url"))},
+      str([(f.bauteil, f.aussage[:80]) for f in rh.fakten if f.kategorie == "rueckruf"]))
+f_h2 = FakeTavilyRR(RUNDE1 + NACH, [], [{"url": AMS_4X4_URL, "title": "Dacia Duster Rückruf: ABS- und ESP-Systeme "
+                                         "könnten ausfallen", "content": AUSZUG, "raw_content": None}])
+rh2 = recherche_duster(f_h2)
+rr2 = [f for f in rh2.fakten if f.kategorie == "rueckruf"]
+print("   H3 Grenze ohne Originaltext:", [(f.bauteil, f.applicability) for f in rr2])
+check("H3 Grenze dokumentiert: ohne gelieferten Originaltext bleibt die Aktion offen (FIN prüfen), nicht bestätigt",
+      all(f.applicability != "confirmed_by_vin" for f in rr2), str([(f.bauteil, f.applicability) for f in rr2]))
+
 print()
 if FAILS:
     print(f"EXIT 1 — {len(FAILS)} FAIL: {FAILS}")

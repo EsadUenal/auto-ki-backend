@@ -5572,7 +5572,13 @@ _INTERVALL = re.compile(
 # KCR-07 (Live-Runde 13.12., Duster): "zwischen dem 19. Juni und dem 3. September 2024" wurde nach "19." getrennt;
 # das Produktionsfenster ging dadurch verloren. Ein Tagesdatum (Ziffer + Punkt vor einem Monatsnamen) beendet keinen Satz.
 _SATZ = re.compile(r"(?<=[.!?])(?:(?<!\d\.)|(?!\s+(?:januar|februar|m(?:ä|ae)rz|april|mai|juni|juli|august|september"
-                   r"|oktober|november|dezember)\b))\s+|\s*\r?\n\s*\r?\n\s*|\s*#{2,}\s*", re.IGNORECASE)
+                   r"|oktober|november|dezember)\b))\s+|\s*\r?\n\s*\r?\n\s*|\s*#{2,}\s*"
+                   # KCR-17 (Live 18.12.2026, Duster): "… | Anhängelast gebremst 12% | 1100 kg | … [...] # Rückrufe & Mängel
+                   # des Dacia Duster" galt als EIN Satz -- das Rückrufwort der Überschrift und das Wort "gebremst" aus der
+                   # Datenblatt-Tabelle ergaben einen Schein-Rückruf „Gebremst“. Eine Markdown-Überschrift ("# Titel") und
+                   # eine Auslassungsmarke des Suchauszugs ("[...]", zwischen ihr liegen nicht zusammenhängende Textteile)
+                   # sind Satzgrenzen.
+                   r"|\s*\[\s*(?:\.{3,}|…)\s*\]\s*|(?:^|\s+)#\s+(?=\S)", re.IGNORECASE)
 
 # Release-Hardening (Production Smoke 2, Root Cause 3): ein Satz, der sein
 # eigenes Thema nicht selbst nennt, sondern auf einen VORHERGEHENDEN Satz
@@ -7623,6 +7629,16 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
         if _fremde_generation(r, modell, generation, generation_cluster):
             abgelehnt.append({"url": url, "kategorie": kategorie, "grund": "andere_generation"})
             continue
+        # KCR-18 (Live 18.12.2026, Duster 2018): eine Katalogseite „Dacia Duster 1.6 16V LPG … (07/13 - 11/13)“ lieferte
+        # einen Rückruf-Hinweis. Ihr Titel nennt EIN Bauzeitfenster der beschriebenen Ausführung (N17,
+        # `_titel_zeitfenster`, bisher nur für Identitätsangaben genutzt); schließt es das Baujahr aus, beschreibt die
+        # Seite eine andere Ausführung -- ihre Rückrufangaben gelten für dieses Fahrzeug nicht.
+        if kategorie == "rueckruf" and baujahr:
+            _tf = _titel_zeitfenster(r.get("title"))
+            if _tf and not (_tf[0] <= baujahr <= _tf[1]):
+                abgelehnt.append({"url": url, "kategorie": kategorie, "grund": "titel_zeitfenster_ausserhalb",
+                                  "fenster": _tf})
+                continue
         artikel_passt, artikel_fenster = None, None
         bindung, rueckblicke, schlagzeile = {}, set(), None
         if kategorie == "rueckruf":
@@ -7911,12 +7927,17 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                     continue
                 vage = _RE_VAGE.search(claim) if kategorie != "rueckruf" else None
                 # N19: bei einem Tabellenblock gehört nur ein Bauteil der Defektzeile zur Aussage.
-                n_bt = _norm(_defekt_lokaler_text(bt_text) if kategorie == "schwachstelle" else bt_text)
+                n_bt = _norm(_defekt_lokaler_text(bt_text) if kategorie == "schwachstelle"
+                             else _ohne_nebenbezug(bt_text) if kategorie == "wartung" else bt_text)
                 treffer_voc = (_schwachstellen_bauteil_treffer(n_bt, vokabular) if kategorie == "schwachstelle"
                                else [(m, s) for m, s in vokabular.items() if m in n_bt][:1])
                 if en_info is not None:
                     # Englisches Bauteil auf den BESTEHENDEN deutschen Schluessel abgebildet (Wortgrenzen).
                     treffer_voc = [(_norm(en_info["label"]), en_info["schluessel"])]
+                if kategorie == "wartung" and _wartung_zuordnung_mehrdeutig(bt_text, vokabular):
+                    abgelehnt.append({"url": url, "kategorie": kategorie, "grund": "wartung_zuordnung_mehrdeutig",
+                                      "satz": claim[:120]})
+                    continue
                 if not treffer_voc and kategorie == "rueckruf":
                     # Rückrufe betreffen oft Teile außerhalb des Prüfplan-Vokabulars
                     # ("Kraftstoffleitung"). Ein Rückruf darf daran nicht verloren
@@ -8561,6 +8582,51 @@ def _provenienz_behauptet(claim: str) -> bool:
     return bool(_WARTUNG_PROVENIENZ_HINWEIS.search(claim or ""))
 
 
+# KCR-16 (Live 18.12.2026, Golf VII): „Bisher sieht das VW-Wartungskonzept neben dem oben genannten Ölwechselservice
+# einen Intervall-Service nach Intervallanzeige (spätestens nach zwei Jahren oder 30.000 km), …“ wurde zu
+# „Ölwechselservice: Erstintervall 30.000 km / 2 Jahre“ -- das Intervall gehört laut Satz zum Intervall-Service; die
+# Arbeit nach „neben“ ist ausdrücklich eine ANDERE. Eine mit „neben / außer / zusätzlich zu / abgesehen von“
+# eingeleitete Wortgruppe bestimmt deshalb nicht, zu welcher Arbeit das Intervall des Satzes gehört. Rein
+# grammatisch, keine Bauteil-/Markenliste; die Wortgruppe endet am ersten großgeschriebenen Substantiv.
+_RE_NEBENBEZUG = re.compile(
+    r"\b(?i:neben|au(?:ß|ss)er|zus(?:ä|ae)tzlich\s+zu[mr]?|abgesehen\s+vo[nm])\s+"
+    r"(?:(?:dem|der|den|des|einem|einer|einen|eines)\s+)?(?:[a-zäöüß][\wäöüß-]*\s+){0,3}[A-ZÄÖÜ][\wäöüßÄÖÜ-]*")
+
+
+def _ohne_nebenbezug(text: str) -> str:
+    return _RE_NEBENBEZUG.sub(" ", text or "")
+
+
+def _wartung_zuordnung_mehrdeutig(text: str, vokabular: dict[str, str]) -> bool:
+    """KCR-16: Nennt ein Satzteil mehrere Arbeiten mit VERSCHIEDENEN Kilometerintervallen und steht zwischen der
+    zugeordneten Arbeit und dem (ersten) Intervall eine ANDERE Arbeit -- oder kommt die zugeordnete Arbeit erst nach
+    dem Intervall, während davor eine andere genannt ist --, gehört das Intervall laut Satz nicht zu ihr („einen
+    Intervall-Service (… 30.000 km), einen Inspektions-Service … alle 60.000 km sowie einen Bremsflüssigkeitswechsel
+    …“; vorher bekam die zuerst erkannte Arbeit das erste Intervall). Dann kein Wartungspunkt statt eines falsch
+    zugeordneten. Eine Tabelle „Arbeit – Intervall – Arbeit – Intervall“ bleibt unberührt: dort folgt jedes Intervall
+    direkt auf seine Arbeit. Arbeiten: Vokabular-Bauteile UND Wartungsarbeiten nach ihrer Wortbildung (Kompositum auf
+    -service, -wechsel, -inspektion, -prüfung, -kontrolle, -tausch; „Intervall-Service“ steht in keinem Vokabular)."""
+    rest = _RE_NEBENBEZUG.sub(lambda m: " " * len(m.group(0)), text or "")
+    intervalle = [m for m in _INTERVALL.finditer(rest) if m.group(1)]
+    if len({re.sub(r"[.,\s]", "", m.group(1)) for m in intervalle}) < 2:
+        return False
+    erstes = intervalle[0].start()
+    arbeiten: list[tuple[int, str]] = []
+    for w in re.finditer(r"[A-Za-zÄÖÜäöüß][\wÄÖÜäöüß-]*", rest):
+        wn = _norm(w.group(0)).replace(" ", "")
+        voc = next((s for m, s in vokabular.items() if m in wn), None)
+        if voc or re.search(r"(?:service|wechsel|inspektion|pruefung|kontrolle|tausch)$", wn):
+            arbeiten.append((w.start(), voc or wn))
+    if len({k for _p, k in arbeiten}) < 2:
+        return False
+    gewaehlt = next((s for m, s in vokabular.items() if m in _norm(rest)), None)
+    vorher = [(p, k) for p, k in arbeiten if p < erstes]
+    if not vorher:
+        return False
+    naechste = max(vorher)[1]
+    return gewaehlt is not None and naechste != gewaehlt
+
+
 def _vokabular_match(normalisierter_text: str, vokabular: dict[str, str]) -> tuple[str, str] | None:
     """Liefert (muster, bauteil_schluessel) des ERSTEN passenden Vokabular-
     Eintrags, oder None. Eine Stelle für den Candidate-Loop UND die Cross-
@@ -8831,7 +8897,11 @@ def _wartung_candidate_fakten(treffer: list[dict], *, marke: str | None, modell:
                 merkmal = _wartung_merkmal_normalisiert(claim)
                 if not merkmal:
                     continue
-                treffer_voc = _vokabular_match(_norm(claim), vokabular)
+                if _wartung_zuordnung_mehrdeutig(claim, vokabular):                       # KCR-16
+                    abgelehnt.append({"url": url, "kategorie": "wartung", "grund": "wartung_zuordnung_mehrdeutig",
+                                      "satz": claim[:120], "source_type": source_type})
+                    continue
+                treffer_voc = _vokabular_match(_norm(_ohne_nebenbezug(claim)), vokabular)   # KCR-16
                 if not treffer_voc:
                     # Root Cause 5/Observability (§12 Auftrag): vorher
                     # stilles Verschwinden ohne jeden Reject-Eintrag, obwohl
@@ -10563,10 +10633,18 @@ class TavilyTechnicalResearchProvider:
             # ob das Baujahr betroffen ist, entscheidet das Produktionsfenster im
             # Quelltext (_extrahiere_fakten). Mit Baujahr fand die Suche vor allem
             # Meldungen aus dem Baujahr selbst.
-            (" ".join(filter(None, [basis, "Rückruf"])), {}),
+            # KCR-07 (Live 18.12.2026, Duster 2018 2WD): der Suchauszug enthielt nur "Dieser Rückruf betrifft
+            # ausschließlich Fahrzeuge mit dem 6-Gang-Schaltgetriebe … 15066R" -- Antrieb (4x4) und Bauzeitraum
+            # (19.06.–03.09.2024) standen im selben Artikel, aber nicht im Auszug; die Aktion blieb ungeprüft am
+            # Fahrzeug. Wie bei den Schwachstellen wird der Seitentext mit der Suche angefordert (kein zusätzlicher
+            # Aufruf) und, wenn verwertbar, statt des Auszugs geprüft (`_mit_originaltext`): Geltungsbereich und
+            # Varianten werden am Artikel bewertet, nicht an einem zufälligen Ausschnitt.
+            (" ".join(filter(None, [basis, "Rückruf"])), {"include_raw_content": True}),
             (" ".join(filter(None, [breit, "Rückruf Rückrufaktion"])),
-             {"include_domains": _RUECKRUF_DOMAINS})])
+             {"include_domains": _RUECKRUF_DOMAINS, "include_raw_content": True})])
         roh = {"rueckruf": [r for liste in rr for r in liste]}
+        roh["rueckruf"], _rr_ot_stat = _mit_originaltext(roh["rueckruf"])
+        _log_originaltext("rueckruf", 1, _rr_ot_stat, angefordert=2)
         status_rueckruf = _phase_status(lief=True, anfragen_gesamt=anf_gesamt["rueckruf"],
                                         anfragen_fehlgeschlagen=anf_fehler["rueckruf"])
         # PHASE 3 — technische Hinweise
