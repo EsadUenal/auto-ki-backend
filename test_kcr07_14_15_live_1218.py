@@ -546,6 +546,26 @@ print("   H3 Grenze ohne Originaltext:", [(f.bauteil, f.applicability) for f in 
 check("H3 Grenze dokumentiert: ohne gelieferten Originaltext bleibt die Aktion offen (FIN prüfen), nicht bestätigt",
       all(f.applicability != "confirmed_by_vin" for f in rr2), str([(f.bauteil, f.applicability) for f in rr2]))
 
+
+# ══ I) KCR-19: „Bauzeitraum“ als Geltungsangabe ═══════════════════════════════
+print("\n== I: KCR-19 Bauzeitraum-Satz bindet an die Aktion ==")
+# PARAPHRASE nach auto-motor-und-sport.de (25.01.2024): Golf/Passat/Arteon, Bauzeitraum 2019 bis 2023, KBA 013456
+HITZE = t("https://www.auto-motor-und-sport.de/verkehr/rueckruf-vw-golf-passat-arteon-hitzeschutzmatte-brandgefahr/",
+          "VW-Rückruf Hitzeschutzmatte: Brandgefahr bei Golf, Passat, Arteon",
+          "VW ruft Rechtslenker der Modelle Golf, Passat und Arteon zurück. Sie alle entstammen dem Bauzeitraum 2019 bis "
+          "2023. Die Ursache für den Rückruf liegt KBA-Angaben zufolge in einer nicht korrekt verbauten Hitzeschutzmatte, "
+          "die zwischen dem Kupplungsstutzen des Bremsflüssigkeitsbehälters und der Abgasreinigungsanlage sitzt.")
+ri = lauf(golf(), {"identitaet": GOLF_ID, "rueckruf": [HITZE]})
+check("I1 Golf VII 2017: Rückruf mit Bauzeitraum 2019–2023 erscheint nicht",
+      not web_aktionen(ri) and not nirgends(ri, r"Hitzeschutzmatte|Bremsflüssigkeitsbehälter"),
+      str([i.titel for i in web_aktionen(ri)]))
+check("I2 Grund: Baujahr außerhalb des Bauzeitraums", "baujahr_ausserhalb_artikel" in gruende(r"hitzeschutzmatte"),
+      str(gruende(r"hitzeschutzmatte")))
+ri2 = lauf(golf(**G8), {"identitaet": G8_ID, "rueckruf": [HITZE]})
+check("I3 Gegenprobe Golf 8 2021: bleibt sichtbar, Betroffenheit offen",
+      len(web_aktionen(ri2)) == 1 and web_aktionen(ri2)[0].applicability != "confirmed_by_vin",
+      str([(i.titel, i.applicability) for i in web_aktionen(ri2)]))
+
 print()
 if FAILS:
     print(f"EXIT 1 — {len(FAILS)} FAIL: {FAILS}")

@@ -5778,8 +5778,11 @@ def _rueckruf_bauteil(satz: str) -> str | None:
     return None
 
 
+# KCR-19 (Live 18.12.2026, Golf VII 2017): „Sie alle entstammen dem Bauzeitraum 2019 bis 2023.“ (Hitzeschutzmatten-
+# Rückruf Golf/Passat/Arteon) galt nicht als Geltungssatz -- „Bauzeitraum“/„entstammen“ fehlten; der Rückruf blieb mit
+# offener Betroffenheit am Golf von 2017. Gleichbedeutend mit „Produktionszeitraum“/„gebaut“.
 _RE_BETROFFEN = re.compile(r"betroffen|betrifft|betreffen|gebaut|produziert|hergestellt"
-                           r"|produktionszeitraum|baujahr|modelljahr", re.IGNORECASE)
+                           r"|produktionszeitraum|bauzeitraum|entstamm|baujahr|modelljahr", re.IGNORECASE)
 _RE_NICHT_BETROFFEN = re.compile(r"nicht\s+betroffen|nicht\s+betrifft|ausgenommen", re.IGNORECASE)
 
 
