@@ -205,6 +205,16 @@ def budget_retry_abgelehnt(provider: str = "tavily") -> int:
     return scope.retry_abgelehnt.get(provider, 0) if scope else 0
 
 
+def budget_frei(provider: str = "tavily") -> bool:
+    """Ob die laufende Aktion noch mindestens einen Aufruf frei hat (ohne Scope: True). Für OPTIONALE Zusatzsuchen
+    (KCR-15-Identitätsnachsuche): bei erschöpftem Budget gar nicht erst planen statt einen Übersprungen-Eintrag
+    zu erzeugen."""
+    scope = current_scope()
+    if scope is None:
+        return True
+    return scope.calls.get(provider, 0) < max(0, int(scope.limits.get(provider, 0)))
+
+
 def claim_call(provider: str, *, retry: bool = False) -> tuple[str, int, int]:
     """Registriert einen realen Provider-Versuch oder bricht vor dem HTTP-Call ab."""
     scope = current_scope()

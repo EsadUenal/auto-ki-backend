@@ -69,14 +69,14 @@ from urllib.parse import unquote, urljoin, urlsplit
 from app import schwachstelle_englisch as _en
 from app.config import IDENTITY_DEBUG
 from app.kraftstoff_powertrain import (
-    FUEL_ELEKTRO, POWERTRAIN_BEV, fuel_aus_freitext, powertrain_aus_freitext,
+    FUEL_ELEKTRO, POWERTRAIN_BEV, POWERTRAIN_ICE, fuel_aus_freitext, powertrain_aus_freitext,
     scope_passt, scopes_passen,
 )
 from app.motor_applicability import _kraftstoffe as _technik_scope_begriffe
 from app.hubraum_norm import CCM_RE as _CCM_RE, CCM_ZAHL as _CCM_ZAHL, ccm_als_liter as _ccm_als_liter_norm
 from app.laufleistung import WEITERE_STELLE_MARKER
 from app.models import EvidenceQuelle, TechnischeRecherche, WebFakt, WebVehicleIdentity
-from app.provider_control import budget_retry_abgelehnt, budget_uebersprungen
+from app.provider_control import budget_frei, budget_retry_abgelehnt, budget_uebersprungen
 from app.web_search import (
     KATEGORIE_RUECKRUFE, KATEGORIE_SCHWACHSTELLEN, KATEGORIE_TECHNISCHE_DATEN,
     KATEGORIE_WARTUNG, US_QUELLEN_AUSSCHLUSS,
@@ -3141,6 +3141,68 @@ def _qualifizierte_quelle(r: dict, ziel: dict) -> dict:
             "tier_roh": tier_roh, "zeitfenster": _fenster_urteil}
 
 
+_MOTOR_ALLGEMEIN = frozenset({"ps", "kw", "hp", "frontantrieb", "heckantrieb", "allradantrieb", "allrad", "antrieb",
+                              "benzin", "benziner", "diesel", "automatik", "schaltgetriebe", "manuell", "motor",
+                              # Elektrifizierungswörter beschreiben den Antrieb, sie kennzeichnen keine Motorisierung
+                              "hybrid", "vollhybrid", "mildhybrid", "plug", "plugin", "elektro", "electric", "hev",
+                              "phev", "mhev", "bev"})
+
+
+def _zielmotor_kennungen(ziel: dict) -> tuple[set[str], set[int], set[str]]:
+    """(Hubraumangaben "1.5"/"1,5", PS-Werte, Motorkennungen) der angegebenen Motorisierung. Motorkennungen sind
+    Buchstaben enthaltende Wörter der Motorangabe ("dci", "tsi", "320d", "skyactiv-d") und Modellbestandteile mit
+    Ziffer UND Buchstabe ("300h" aus "RC 300h") -- dort steckt die Motorisierung im Modellnamen."""
+    motor = (ziel.get("motor") or "").lower()
+    hubraum = str(ziel.get("hubraum") or "").strip()
+    hub = {hubraum, hubraum.replace(".", ",")} - {""}
+    ps = {int(ziel["leistung_ps"])} if ziel.get("leistung_ps") else set()
+    kennungen = {w for w in re.findall(r"[a-z0-9äöüß-]*[a-zäöüß][a-z0-9äöüß-]*", motor)
+                 if len(w) >= 3 and w.strip("-") not in _MOTOR_ALLGEMEIN}
+    modell = " ".join(filter(None, [ziel.get("modell"), ziel.get("auxiliary_code")])).lower()
+    kennungen |= {w for w in re.findall(r"[a-z0-9äöüß]+", modell)
+                  if re.search(r"\d", w) and re.search(r"[a-zäöüß]", w)}
+    return hub, ps, {w.strip("-") for w in kennungen}
+
+
+def _powertrain_fuer_zielmotor(text: str, ziel: dict) -> str | None:
+    """Elektrifizierungsgrad (ICE/MHEV/PHEV/BEV) einer Quelle -- eine ELEKTRIFIZIERUNG bei bekannter Motorisierung
+    nur aus Sätzen, die GENAU diese Motorisierung nennen.
+
+    KCR-13 (Live-Runde 13.12.2026, Dacia Duster 2018 1.5 dCi 115 PS): „Mild-Hybrid (über Webquellen plausibilisiert
+    (5 Webquelle(n)))“ -- die Herstellerseiten beschreiben die aktuelle Modellpalette, in der ein ANDERER Motor
+    (Benziner mit 48-Volt-Technik) Mild-Hybrid ist. Ein Elektrifizierungswort irgendwo auf einer Modellseite belegt
+    nichts über die angegebene Motorisierung. Gilt jetzt: hat der Nutzer eine Motorisierung angegeben (Hubraum, PS
+    oder Motorkennung), zählt eine Hybrid-/Elektroaussage nur in einem Satz, der diese Motorisierung nennt (die
+    Motorkennung als ganzes Wort, ohne Kennung den Hubraum oder die PS-Zahl) und keinen anderen Hubraum bzw. keine
+    andere PS-Zahl. Eine Verbrenner-Aussage („ausschließlich als reiner Verbrenner angeboten“) gilt wie bisher für
+    die ganze Seite -- sie behauptet keine Elektrifizierung. Ohne Motorangabe bleibt die bisherige Seitenauswertung.
+    Generisch, keine Marken-/Modellliste; der Wert bleibt danach an den unveränderten Mehrquellen-Konsens gebunden."""
+    hub, ps, kuerzel = _zielmotor_kennungen(ziel)
+    if not (hub or ps or kuerzel):
+        return powertrain_aus_freitext(text)
+    hub_ziel = {h.replace(",", ".") for h in hub}
+    werte: set[str] = set()
+    for satz in _saetze(text, max_len=None):
+        pt = powertrain_aus_freitext(satz)
+        if not pt:
+            continue
+        if pt == POWERTRAIN_ICE:
+            werte.add(pt)
+            continue
+        n = satz.lower()
+        hub_im_satz = {m.replace(",", ".") for m in re.findall(r"(?<![\d.,])(\d[.,]\d)(?![\d.,]?\d)", n)}
+        ps_im_satz = {int(x) for x in re.findall(r"(?<!\d)(\d{2,4})\s*(?:ps|hp)\b", n)}
+        fremd = (hub_ziel and hub_im_satz - hub_ziel) or (ps and ps_im_satz - ps)
+        # Kennung als ganzes Wort: "1.5 eTSI" (Mild-Hybrid) ist nicht "1.5 TSI".
+        kuerzel_im_satz = any(re.search(rf"(?<![\w-]){re.escape(k)}(?![\w-])", n) for k in kuerzel)
+        # Mit Kennung muss genau diese im Satz stehen (eine gleiche PS-Zahl allein unterscheidet "1.5 TSI 130 PS"
+        # nicht von "1.5 eTSI 130 PS"); ohne Kennung genügt Hubraum oder PS-Zahl.
+        nennt = kuerzel_im_satz if kuerzel else bool(ps & ps_im_satz or hub_ziel & hub_im_satz)
+        if nennt and not fremd:
+            werte.add(pt)
+    return werte.pop() if len(werte) == 1 else None
+
+
 def _identitaets_claims(r: dict, ziel: dict) -> list[dict]:
     """Alle Identitäts-Claims EINES ausgerichteten Treffers."""
     q = _qualifizierte_quelle(r, ziel)
@@ -3290,7 +3352,7 @@ def _identitaets_claims(r: dict, ziel: dict) -> list[dict]:
     # erfunden. "Benzin"/"Diesel" allein lösen hier bewusst NICHTS aus (siehe
     # `powertrain_aus_freitext`-Docstring): der Kraftstoff-Claim oben ist eine
     # ANDERE Achse und impliziert nie die Elektrifizierung.
-    pt = powertrain_aus_freitext(_ohne_elektrifizierungs_fehlausloeser(text))
+    pt = _powertrain_fuer_zielmotor(_ohne_elektrifizierungs_fehlausloeser(text), ziel)
     if pt:
         add("powertrain", pt)
     for m in _RE_GETRIEBE_MANUELL.finditer(text):
@@ -6021,10 +6083,18 @@ def _schlagzeile_zur_aktion(titel: str | None, saetze: list[str], vokabular: dic
     KCR-07 (13.12.): "VW Golf 8: Rückruf wegen Airbag" stand als zweite Aktion neben "Fahrerairbag,
     Referenzcode 77777R". Gleicher Artikel oder gleiches Bauteil genügt nicht; alle Bedingungen müssen gelten:
       * die Titelzeile trägt weder Kennung noch Geltung (Zeitraum, Modelljahr, Betroffenheit);
-      * alle übrigen Rückrufsätze mit Aktion nennen dieselbe Kennung (genau EINE konkrete Aktion, kein weiterer
-        Hinweis ohne Kennung);
+      * alle übrigen Rückrufsätze mit Aktion haben denselben Aktionsschlüssel -- Kennung oder, ohne Kennung, Bauteil
+        (genau EINE konkrete Aktion, kein weiterer Hinweis);
       * ihr Bauteil ist gleich oder die allgemeine Form des konkreten ("Airbag" zu "Fahrerairbag", nie umgekehrt);
-      * ausser Marke, Modell, Bauteil, Generationsnummer und Quellenangabe sagt der Titel nichts Eigenes."""
+      * der Titel nennt kein weiteres Bauteil als das der Aktion (Marke, Modell, Generationsnummer, Quellenangabe und
+        bloße Füllwörter wie „Neue … in der Werkstatt“ zählen nicht).
+
+    KCR-14 (Live-Abnahme 18.12.2026, Golf): „Rückruf für den VW Golf 8: Neue Software in der Werkstatt“ stand als zweite
+    Serviceaktion neben dem Artikelsatz derselben Maßnahme („… der Software … freiwillige Serviceaktion“):
+    doppelte Aktion, Verkäuferfrage, Unterlage. Zwei Bedingungen waren zu eng: eine Aktion OHNE Kampagnenkennung (die
+    meisten freiwilligen Serviceaktionen haben keine) zählte nie als konkrete Aktion, und jedes Füllwort im Titel galt
+    als „eigener Inhalt“. Eine konkrete Aktion ist jetzt der einzige Aktionsschlüssel des übrigen Artikels -- Kennung
+    oder Bauteil; eigener Inhalt des Titels ist ein WEITERES Bauteil („… Airbag nach Softwarefehler“ bleibt getrennt)."""
     kopf = (titel or "").strip().rstrip(".!?")
     zeile = next((s for s in saetze if kopf and s.strip().rstrip(".!?") == kopf), None)
     if (zeile is None or _rueckruf_referenz(zeile) or _zeitraum_aussage(zeile) or _modelljahr_satz(zeile)
@@ -6033,15 +6103,17 @@ def _schlagzeile_zur_aktion(titel: str | None, saetze: list[str], vokabular: dic
     rest = [s for s in saetze if s != zeile and not _ist_rueckblick(s)]
     konkret = [s for s in rest if _aktions_schluessel(s, vokabular)]
     kennungen = {_aktions_schluessel(s, vokabular) for s in konkret}
-    if len(kennungen) != 1 or not next(iter(kennungen)).startswith("ref:"):
+    if len(kennungen) != 1:
         return None
     teil = _rueckruf_teil(zeile, vokabular)
     if not teil or not all(_rueckruf_teil(s, vokabular).endswith(teil) for s in konkret):
         return None
     ohne_quelle = zeile.split("|")[0]
-    eigenes = {w for w in _inhaltstokens(ohne_quelle, marke, modell, teil)
-               if not w.isdigit() and w != "wegen" and w not in _marke_tokens(marke)}
-    return None if eigenes else zeile
+    weitere_bauteile = {w for w in _inhaltstokens(ohne_quelle, marke, modell, teil)
+                        if not w.isdigit() and w not in _marke_tokens(marke)
+                        and (_rueckruf_bauteil(w[:1].upper() + w[1:])
+                             or any(m != teil and len(m) >= 4 and m in w for m in vokabular))}
+    return None if weitere_bauteile else zeile
 
 
 def _geltung_aus_saetzen(saetze: list[str], baujahr: int | None) -> tuple[bool | None, str | None, tuple | None]:
@@ -9255,6 +9327,25 @@ def _ziel_achsen(ziel: dict, identitaet: WebVehicleIdentity) -> tuple[str | None
     return fuel, powertrains
 
 
+def _referenz_generation(ziel: dict, identitaet: WebVehicleIdentity | None) -> tuple[str | None, list[str] | None]:
+    """Generation, gegen die Quellen (Fakten, Rückrufe, Suchanfragen) geprüft werden, samt Cluster.
+
+    KCR-07 (Live-Abnahme 18.12.2026, Golf VII 2017): die belastbare DB-Zuordnung nannte „VII“, die Web-Identität
+    bestätigte abweichend „R“ (Herstellerseite zum Golf R). Angezeigt wurde -- richtig -- die DB-Generation („Webquellen
+    nennen abweichend …“), geprüft wurden die Quellen aber gegen „R“: der Generationsvergleich „Golf 8“ gegen „VII“ lief
+    nie, die Golf-8-Serviceaktion blieb am Golf VII, und die Rückrufsuche fragte nach „Golf R“. Die Quellenprüfung
+    nutzt deshalb dieselbe Generation wie die Ausgabe: die der belastbaren DB-Zuordnung (`ziel["generation"]`, nur bei
+    gegateter Baureihe gesetzt), sonst die Web-Identität. Eine abweichende Web-Kennung gilt dann NICHT zusätzlich als
+    passend (sonst bestätigte sie fremde Quellen). Ohne DB-Generation bleibt alles wie bisher."""
+    db_generation = ziel.get("generation")
+    if db_generation:
+        return db_generation, [db_generation]
+    generation = getattr(identitaet, "generation", None) if identitaet is not None else None
+    cluster = (getattr(identitaet, "generation_cluster", None) if identitaet is not None else None) \
+        or ziel.get("generation_cluster")
+    return generation, cluster
+
+
 def phase_fakten(roh: dict[str, list[dict]], ziel: dict, identitaet: WebVehicleIdentity,
                  kategorien: tuple[str, ...], abgelehnt: list[dict],
                  *, stats: dict[str, dict] | None = None,
@@ -9299,11 +9390,11 @@ def phase_fakten(roh: dict[str, list[dict]], ziel: dict, identitaet: WebVehicleI
         # fehlenden Widerspruch", 2026-11) nie mehr als das eine über
         # Nachweisweg C belegte `generation` selbst (s. Docstring
         # `_fremde_generation()`).
-        gen_cluster = getattr(identitaet, "generation_cluster", None) or ziel.get("generation_cluster")
+        ref_generation, gen_cluster = _referenz_generation(ziel, identitaet)
         fuel_ziel, powertrains_ziel = _ziel_achsen(ziel, identitaet)
         fakten += _extrahiere_fakten(treffer, kategorie, marke=ziel.get("marke"),
                                      modell=ziel.get("modell"), baujahr=ziel.get("baujahr"),
-                                     generation=identitaet.generation or ziel.get("generation"),
+                                     generation=ref_generation,
                                      generation_cluster=gen_cluster,
                                      abgelehnt=abgelehnt, hubraum=ziel.get("hubraum"),
                                      leistung_ps=ziel.get("leistung_ps"),
@@ -9315,7 +9406,7 @@ def phase_fakten(roh: dict[str, list[dict]], ziel: dict, identitaet: WebVehicleI
             # `_extrahiere_fakten()` bereits (unveraendert) verworfen hat.
             cand_fakten, cand_abgelehnt, cand_eskalierbar = _wartung_candidate_fakten(
                 treffer, marke=ziel.get("marke"), modell=ziel.get("modell"),
-                generation=identitaet.generation or ziel.get("generation"),
+                generation=ref_generation,
                 generation_cluster=gen_cluster,
                 motor=ziel.get("motor"), getriebe=ziel.get("getriebe"),
                 haupt_fakten=[f for f in fakten if f.kategorie == "wartung"],
@@ -9335,7 +9426,7 @@ def phase_fakten(roh: dict[str, list[dict]], ziel: dict, identitaet: WebVehicleI
             # die `_extrahiere_fakten()` bereits (unveraendert) verworfen hat.
             cand_fakten, cand_abgelehnt, cand_eskalierbar = _schwachstelle_candidate_fakten(
                 treffer, marke=ziel.get("marke"), modell=ziel.get("modell"),
-                generation=identitaet.generation or ziel.get("generation"),
+                generation=ref_generation,
                 generation_cluster=gen_cluster,
                 haupt_fakten=[f for f in fakten if f.kategorie == "schwachstelle"],
                 erlaube_multi_source="schwachstelle" in erlaube_multi_source,
@@ -9347,6 +9438,17 @@ def phase_fakten(roh: dict[str, list[dict]], ziel: dict, identitaet: WebVehicleI
         if stats is not None and kategorie in eskalierbar:
             stats[kategorie]["eskalierbar"] = eskalierbar[kategorie]
     return fakten
+
+
+# KCR-15: Ziel der einmaligen Identitäts-Nachsuche -- die etablierten Fachmedien (`score_domain` Tier 2), die die
+# Zwei-Domain-Schwelle ohnehin erfüllen. Keine Marken-/Modellliste, keine neue Vertrauensstufe.
+_IDENTITAET_NACHSUCHE_DOMAINS = ("adac.de", "auto-motor-und-sport.de", "autobild.de")
+
+
+def _identitaet_nachsuche_sinnvoll(treffer: list[dict], marke: str | None, modell: str | None) -> bool:
+    """Nachsuche nur bei einem Beinahe-Treffer: mindestens ein Treffer nennt Marke UND Modell (ausgerichtet). Liefert
+    die Suche gar nichts Passendes (unbekanntes oder falsch geschriebenes Modell), kostet sie keinen weiteren Aufruf."""
+    return any(ausgerichtet(r, marke, modell)[0] for r in treffer)
 
 
 def _identitaet_reicht(identitaet: WebVehicleIdentity) -> bool:
@@ -10237,6 +10339,26 @@ class TavilyTechnicalResearchProvider:
         abgelehnt += abgelehnt_i
         _log_identitaet_phase(ident_treffer, marke, z["modell"], identitaet)
         _log_identitaet_felder(diag_lauf, 1, identitaet)      # Identitäts-Diagnose Runde 1 (nur Beobachtung)
+        # KCR-15 (Live-Abnahme 18.12.2026, Dacia Duster 2018, Eingaben zeichengleich zum 13.12.): Runde 1 lieferte
+        # 16 ausgerichtete Treffer, aber nur EINE ausreichend vertrauenswürdige Domain -- die Identität galt als
+        # unbelegt, Rückruf-/Technikphase und die KBA-Modellrückrufe entfielen ganz. Am 13.12. hatten dieselben
+        # Anfragen zwei Domains geliefert: reine Trefferstreuung, kein Datenmangel. Nennen Treffer Marke und Modell,
+        # ohne dass zwei unabhängige vertrauenswürdige Domains zusammenkommen, folgt EINE gezielte Nachsuche auf
+        # etablierten Fachdomains. Die Beleganforderung selbst bleibt unverändert (zwei Domains oder Primärquelle).
+        # Nur mit freiem Suchbudget: ist es erschöpft, bliebe die (optionale) Nachsuche ohnehin aus und erzeugte nur
+        # einen weiteren Übersprungen-Eintrag.
+        if (not _identitaet_reicht(identitaet) and _identitaet_nachsuche_sinnvoll(ident_treffer, marke, z["modell"])
+                and budget_frei("tavily")):
+            nach = [r for liste in await suche_runde("identitaet", 2, [
+                (" ".join(filter(None, [breit, jahr, motor_ps, "technische Daten"])),
+                 {"include_domains": list(_IDENTITAET_NACHSUCHE_DOMAINS)})]) for r in liste]
+            ident_treffer = ident_treffer + [r for r in nach if (r.get("url") or "") not in
+                                             {x.get("url") for x in ident_treffer}]
+            identitaet, abgelehnt_i = phase_identitaet(ident_treffer, z)
+            abgelehnt += abgelehnt_i
+            log.info("research_phase=identitaet_nachsuche treffer_neu=%d belegt=%s domains=%d",
+                     len(nach), identitaet.belegt, identitaet.belegende_domains)
+            _log_identitaet_phase(ident_treffer, marke, z["modell"], identitaet)
         status_identitaet = _phase_status(lief=True, anfragen_gesamt=anf_gesamt["identitaet"],
                                           anfragen_fehlgeschlagen=anf_fehler["identitaet"])
         if not _identitaet_reicht(identitaet):
@@ -10430,7 +10552,9 @@ class TavilyTechnicalResearchProvider:
         # Anspruch, nur ein breiteres Netz. Nie umgekehrt: der Kandidat fließt
         # NIE in `generation=` einer Scope-/Applicability-Prüfung ein (siehe
         # `_ziel()`-Docstring).
-        gen = identitaet.generation or z.get("generation") or z.get("auxiliary_code")
+        # KCR-07: dieselbe Referenzgeneration wie die Quellenprüfung (`_referenz_generation`) -- bei belastbarer
+        # DB-Zuordnung deren Generation, nicht eine abweichende Web-Kennung („Golf R“ statt „Golf VII“).
+        gen = _referenz_generation(z, identitaet)[0] or z.get("auxiliary_code")
         basis = " ".join(filter(None, [breit, gen]))
         # PHASE 2 — Rückrufe (amtlich/Fachquellen bevorzugt)
         phasen.append("rueckruf")

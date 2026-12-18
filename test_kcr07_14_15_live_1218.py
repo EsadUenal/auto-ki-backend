@@ -1,0 +1,448 @@
+"""
+KCR-07 / KCR-14 / KCR-15 (Live-Abnahme 18.12.2026).
+
+  KCR-07 Golf VII 2017   DB-Generation VII, Web-Identität bestätigt abweichend „R“ (Herstellerseite, Golf R). Der
+                         Rückruf-/Serviceaktionsfilter prüfte gegen „R“: der Vergleich „Golf 8“ (arabisch) gegen eine
+                         römische Generation lief nicht, die Golf-8-Serviceaktion blieb am Golf VII.
+  KCR-14 Golf            Dieselbe Serviceaktion aus EINER Quelle zweimal (Titelzeile + Artikelsatz): doppelte
+                         Aktion, Verkäuferfrage, Unterlage, „Weitere Punkte“.
+  KCR-15 Duster 2018     Identität nicht belegt (alle Treffer von einer Domain): KBA-Modellrückrufe und Technik fehlen.
+
+Quellentexte:
+  * PARAPHRASE  = eigene Sätze nach dem öffentlichen Artikel (auto-motor-und-sport.de, 16.12.2021), Titel wörtlich.
+  * SYNTHETISCH = erfunden, belegt nur die Regel, keine Fahrzeugfakten.
+
+    python scripts/test_isolated.py test_kcr07_14_15_live_1218.py
+"""
+import asyncio
+import datetime as dt
+import json
+import os
+import re
+import socket
+import sys
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+FAILS: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    print(f"  [{'OK  ' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if (detail and not ok) else ""))
+    if not ok:
+        FAILS.append(name)
+
+
+# ── 0) Isolation, VOR jedem App-Import ───────────────────────────────────────
+print("== 0: Isolation ==")
+try:
+    socket.create_connection(("93.184.216.34", 443), timeout=2)
+    _netz = False
+except Exception:
+    _netz = True
+check("0.1 externes Netz gesperrt", _netz)
+check("0.2 temporäre DB gesetzt", "enfal_offline_" in os.environ.get("AUTO_KI_DB_PATH", ""))
+check("0.3 keine Provider-Keys", not os.environ.get("GEMINI_API_KEY") and not os.environ.get("TAVILY_API_KEY"))
+check("0.4 noch kein App-Modul geladen", not any(m == "app" or m.startswith("app.") for m in sys.modules))
+if FAILS:
+    sys.exit(1)
+
+from app import kaufcheck as kc  # noqa: E402
+from app.models import KaufCheckRequest, KaufCheckResponse  # noqa: E402
+from app.technical_research import FixtureTechnicalResearchProvider, recherchiere_technisch  # noqa: E402
+from app import technical_research as tr  # noqa: E402
+
+
+def t(url, titel, inhalt):
+    return {"url": url, "title": titel, "content": inhalt}
+
+
+ABGELEHNT: list[dict] = []
+_orig_phase_fakten = tr.phase_fakten
+
+
+def _phase_fakten_mit_protokoll(roh, ziel, identitaet, kategorien, abgelehnt, **kw):
+    out = _orig_phase_fakten(roh, ziel, identitaet, kategorien, abgelehnt, **kw)
+    ABGELEHNT.extend(abgelehnt)
+    return out
+
+
+tr.phase_fakten = _phase_fakten_mit_protokoll
+
+
+async def _lauf(req, fixture=None, heute=dt.date(2026, 12, 13)):
+    orig = (kc.call_gemini_json, kc.recherchiere_technisch, kc.tavily_search_with_fallback,
+            kc.marktpreis_recherche_moeglich, kc.vertiefe_marktrecherche, kc._heute)
+    prov = FixtureTechnicalResearchProvider(fixture or {})
+
+    async def gemini(system, user):
+        return {"risiko_evidence_ids": []}
+
+    async def verboten(*a, **k):
+        raise AssertionError("Marktprovider darf nicht laufen")
+
+    async def technik(r, br, info, brg, mm, provider=None):
+        return await recherchiere_technisch(r, br, info, brg, mm, provider=prov)
+
+    kc.call_gemini_json, kc.recherchiere_technisch = gemini, technik
+    kc.tavily_search_with_fallback, kc.vertiefe_marktrecherche = verboten, verboten
+    kc.marktpreis_recherche_moeglich = lambda *a: False
+    kc._heute = lambda: heute
+    try:
+        return KaufCheckResponse(**await kc.run_kaufcheck(req))
+    finally:
+        (kc.call_gemini_json, kc.recherchiere_technisch, kc.tavily_search_with_fallback,
+         kc.marktpreis_recherche_moeglich, kc.vertiefe_marktrecherche, kc._heute) = orig
+
+
+def lauf(req, fixture=None):
+    ABGELEHNT.clear()
+    return asyncio.run(_lauf(req, fixture))
+
+
+def _j(o) -> str:
+    return json.dumps(o, ensure_ascii=False, default=lambda x: sorted(x) if isinstance(x, (set, frozenset)) else str(x))
+
+
+def sichtbar(res) -> dict[str, str]:
+    ka = res.kaufaktionen.model_dump() if res.kaufaktionen else {}
+    return {
+        "Risiken": _j([i.model_dump() for i in res.insights]),
+        "Key Findings": _j([f.model_dump() for f in res.key_findings]),
+        "Verkäuferfragen": _j(ka.get("verkaeuferfragen")),
+        "Unterlagen": _j(ka.get("dokumente")),
+        "Bericht": res.bericht or "",
+    }
+
+
+def liste(res, bereich: str, typ: str | None = None) -> list:
+    b = getattr(res.kaufaktionen, bereich)
+    if typ == "spezifisch":
+        return list(b.fahrzeugspezifisch)
+    if typ == "basis":
+        return list(b.basis)
+    return list(b.fahrzeugspezifisch) + list(b.basis)
+
+
+def nirgends(res, muster: str) -> list[str]:
+    """Ausgabepfade, in denen `muster` (Regex) vorkommt -- leer = nirgends."""
+    return [k for k, v in sichtbar(res).items() if re.search(muster, v)]
+
+
+def gruende(muster: str) -> set[str]:
+    return {a.get("grund") for a in ABGELEHNT if re.search(muster, _j(a))}
+
+
+# ── Quellen ──────────────────────────────────────────────────────────────────
+# PARAPHRASE: https://www.auto-motor-und-sport.de/verkehr/vw-golf-8-serviceaktion-rueckruf-software-update-werkstatt/
+GOLF8_AMS = t(
+    "https://www.auto-motor-und-sport.de/verkehr/vw-golf-8-serviceaktion-rueckruf-software-update-werkstatt/",
+    "Rückruf für den VW Golf 8: Neue Software in der Werkstatt",
+    "Serviceaktion für den VW Golf 8. Volkswagen holt europaweit rund 150.000 Golf 8 für ein Software-Update in die "
+    "Werkstätten. Der Golf der achten Generation wird seit Dezember 2019 verkauft und hatte von Beginn an Probleme mit "
+    "der Software. Fahrzeuge, die vor Kalenderwoche 48 des Jahres 2020 produziert wurden, bekommen beim Händler die "
+    "neueste Software. Volkswagen betont, dass es sich beim Update der Software nicht um einen vom Kraftfahrt-Bundesamt "
+    "angeordneten Rückruf handelt, sondern um eine freiwillige Serviceaktion. Die Kunden werden vom Servicepartner "
+    "angeschrieben.")
+# SYNTHETISCH: Identität -- zwei unabhängige Fachseiten (1.4 TSI, 125 PS, Benzin) + Herstellerseite zum Golf R mit
+# Rollenwort (bestätigt real die Web-Generation „R“, Live-Log 18.12.: „bestaetigt code=R weg=herstelleridentifikation“).
+GOLF_ID = [
+    t("https://www.autozeitung.de/vw-golf-7-gebrauchtwagen", "VW Golf 7 Gebrauchtwagen-Check",
+      "Der VW Golf 7 mit 1.4 TSI und 125 PS ist ein Benziner. Der VW Golf 1.4 TSI leistet 125 PS."),
+    t("https://www.auto-motor-und-sport.de/vw-golf-vii-1-4-tsi", "VW Golf VII 1.4 TSI im Test",
+      "Der VW Golf VII 1.4 TSI mit 125 PS fährt mit Benzin. Der VW Golf 1.4 TSI hat 125 PS."),
+]
+GOLF_R_NEWSROOM = t("https://www.volkswagen-newsroom.com/de/modelle/golf-r", "Volkswagen Golf R",
+                    "Baureihe Golf R: Der Volkswagen Golf R ist das Topmodell. Der Golf R leistet 300 PS.")
+GOLF_AU_ADAC = t("https://www.adac.de/rund-ums-fahrzeug/autokatalog/marken-modelle/vw/golf/vii-facelift/",
+                 "VW Golf VII Facelift 1.4 TSI",
+                 "Baureihe Golf (AU) ab 2017. Der VW Golf 1.4 TSI hat 125 PS und fährt mit Benzin.")
+
+GOLF_TEXT = ("VW Golf VII mit 1.4 TSI, 125 PS und DSG, 63.500 km. Ein Vorbesitzer. Ein Parkrempler hinten wurde 2025 in "
+             "einer Werkstatt repariert, Rechnung und Fotos sind vorhanden. Serviceheft und Wartungsrechnungen sind "
+             "vollständig. Letzter Ölservice bei 61.000 km. HU bis November 2028.")
+
+
+def golf(**kw):
+    base = dict(marke="Volkswagen", modell="Golf", baujahr=2017, kilometerstand=63500,
+                motor="1.4 TSI, Frontantrieb", kraftstoff="benzin", leistung_ps=125, getriebe="automatik",
+                ausstattung=["Sitzheizung", "Einparkhilfe vorn und hinten", "Klimaautomatik", "Bluetooth", "Tempomat"],
+                preis_eur=12550, beschreibung=GOLF_TEXT, unfallfrei="nein", vorbesitzer=1,
+                tuev_bis="11/2028", verkaeuferart="privat", servicehistorie="vollstaendig_angegeben")
+    base.update(kw)
+    return KaufCheckRequest(**base)
+
+
+def web_aktionen(res) -> list:
+    return [i for i in res.insights if i.kategorie in ("web_rueckruf", "web_serviceaktion")]
+
+
+G8_ID = [
+    t("https://www.autozeitung.de/vw-golf-8-test", "VW Golf 8 1.5 TSI im Test",
+      "Der VW Golf 8 mit 1.5 TSI und 130 PS ist ein Benziner. Der VW Golf 1.5 TSI leistet 130 PS."),
+    t("https://www.auto-motor-und-sport.de/vw-golf-viii-1-5-tsi", "VW Golf VIII 1.5 TSI im Test",
+      "Der VW Golf VIII 1.5 TSI mit 130 PS fährt mit Benzin. Der VW Golf 1.5 TSI hat 130 PS."),
+]
+G8 = dict(baujahr=2021, motor="1.5 TSI", leistung_ps=130, getriebe="manuell", kilometerstand=40000,
+          beschreibung="VW Golf 8 mit 1.5 TSI, 130 PS, Schaltgetriebe, 40.000 km.")
+_G8_MUSTER = r"Golf 8|Neue Software in der Werkstatt|Serviceaktion zu „Software“|Update der Software"
+
+
+# ══ A) KCR-07: DB-Generation VII, Web-Generation R, Golf-8-Serviceaktion ═════
+print("\n== A: KCR-07 Golf VII 2017 (DB „VII“, Web „R“) ==")
+rg = lauf(golf(), {"identitaet": GOLF_ID + [GOLF_R_NEWSROOM, GOLF_AU_ADAC], "rueckruf": [GOLF8_AMS]})
+gen_zeile = next((l for l in (rg.bericht or "").splitlines() if "Generation:" in l), "")
+check("A1 Live-Konstellation hergestellt: Generation VII aus der DB, Web nennt abweichend „R“",
+      "VII" in gen_zeile and "abweichend „R“" in gen_zeile, gen_zeile)
+check("A2 Golf-8-Serviceaktion erscheint in keinem Ausgabepfad (Risiken, Key Findings, Fragen, Unterlagen, Bericht)",
+      not nirgends(rg, _G8_MUSTER), str(nirgends(rg, _G8_MUSTER)))
+check("A3 Ablehnungsgrund: andere Generation", "andere_generation" in gruende(r"golf-8-serviceaktion"),
+      str(gruende(r"golf-8-serviceaktion")))
+check("A4 keine Web-Aktion im Golf-VII-Lauf", not web_aktionen(rg), str([i.titel for i in web_aktionen(rg)]))
+spez_vf = " ".join(a.titel for a in liste(rg, "verkaeuferfragen", "spezifisch"))
+check("A5 Regression KCR-08: DSG- und Ölservice-Frage bleiben fahrzeugbezogen",
+      "DSG" in spez_vf and "61.000 km (Ölservice)" in spez_vf, spez_vf)
+z_db = {"generation": "VII"}
+z_web = {}
+
+
+class _Id:
+    generation, generation_cluster = "R", ["R"]
+
+
+check("A6 Referenzgeneration: DB-Generation hat Vorrang, abweichende Web-Kennung zählt nicht mit",
+      tr._referenz_generation(z_db, _Id()) == ("VII", ["VII"]), str(tr._referenz_generation(z_db, _Id())))
+check("A7 ohne DB-Generation unverändert die Web-Identität",
+      tr._referenz_generation(z_web, _Id()) == ("R", ["R"]), str(tr._referenz_generation(z_web, _Id())))
+# Gegenprobe ohne Web-Abweichung (Stand 13.12.): bleibt ausgeschlossen
+rg0 = lauf(golf(), {"identitaet": GOLF_ID, "rueckruf": [GOLF8_AMS]})
+check("A8 Gegenprobe ohne abweichende Web-Generation: ebenfalls ausgeschlossen", not nirgends(rg0, _G8_MUSTER),
+      str(nirgends(rg0, _G8_MUSTER)))
+
+# ══ B) Positivfall Golf 8 + KCR-14 Dubletten ═══════════════════════════════
+print("\n== B: Golf 8 2021 — passende Serviceaktion bleibt, genau einmal (KCR-14) ==")
+r8 = lauf(golf(**G8), {"identitaet": G8_ID + [GOLF_R_NEWSROOM], "rueckruf": [GOLF8_AMS]})
+w8 = web_aktionen(r8)
+vf8 = [a for a in liste(r8, "verkaeuferfragen") if "Serviceaktion" in a.titel]
+dk8 = [a for a in liste(r8, "dokumente") if "Serviceaktion" in a.titel]
+check("B1 Golf 8: die passende Serviceaktion bleibt erhalten (keine Überkorrektur)", len(w8) >= 1,
+      str([i.titel for i in w8]))
+check("B2 KCR-14: genau EINE Aktion aus Titelzeile + Artikelsatz derselben Maßnahme", len(w8) == 1,
+      str([(i.titel, i.beschreibung[:60]) for i in w8]))
+check("B3 KCR-14: genau eine Verkäuferfrage und eine Unterlage zur Serviceaktion", len(vf8) == 1 and len(dk8) == 1,
+      str([a.titel for a in vf8 + dk8]))
+check("B4 Quelle der zusammengeführten Aktion bleibt erhalten",
+      bool(w8) and [q.url for q in w8[0].quellen] == [GOLF8_AMS["url"]], str([q.url for q in w8[0].quellen] if w8 else []))
+check("B5 freiwillige Serviceaktion bleibt als solche gekennzeichnet, Betroffenheit offen",
+      bool(w8) and w8[0].aktionsart == "serviceaktion" and w8[0].applicability != "confirmed_by_vin",
+      str([(i.aktionsart, i.applicability) for i in w8]))
+kf8 = _j([f.model_dump() for f in r8.key_findings])
+check("B6 KCR-14: Zusammenfassung zählt nicht doppelt", "2 freiwillige Serviceaktionen" not in kf8, kf8[:300])
+check("B7 Titelzeile als zusammengeführt protokolliert", "rueckruf_schlagzeile_zur_aktion" in gruende(r"golf-8-serviceaktion"),
+      str(gruende(r"golf-8-serviceaktion")))
+# Gegenprobe: zwei verschiedene Maßnahmen derselben Quelle bleiben getrennt (zweite Maßnahme mit eigener Kennung).
+# Bekannte, vorbestehende Grenze (auf 83cba6e identisch, kein Live-Befund): eine zweite Maßnahme OHNE Kennung und ohne
+# eigenes Bauteilvokabular neben einer Titel-Serviceaktion wird mit der Titelzeile gebündelt.
+ZWEI = t("https://www.auto-motor-und-sport.de/verkehr/golf-8-zwei-aktionen/", GOLF8_AMS["title"],
+         GOLF8_AMS["content"] + " Daneben gibt es einen Rückruf für den VW Golf 8 wegen der Bremsleitung, "
+         "Referenzcode 12345R: betroffen sind Fahrzeuge der Baujahre 2020 bis 2022.")
+rz = lauf(golf(**G8), {"identitaet": G8_ID, "rueckruf": [ZWEI]})
+wz = web_aktionen(rz)
+check("B8 Gegenprobe: Serviceaktion und Rückruf 12345R aus derselben Quelle bleiben getrennt, Rückruf ohne "
+      "Serviceaktions-Kennzeichen",
+      len([i for i in wz if "12345R" in (i.beschreibung or "")]) == 1
+      and all(i.aktionsart != "serviceaktion" for i in wz if "12345R" in (i.beschreibung or ""))
+      and any("Software" in i.titel for i in wz if "12345R" not in (i.beschreibung or "")),
+      str([(i.titel, i.aktionsart) for i in wz]))
+# Gegenprobe: Titel nennt ein weiteres Bauteil -> nicht zusammengeführt
+_KERN = ("Der Rückruf für den VW Golf betrifft den Fahrerairbag, Referenzcode 77777R: betroffen sind Fahrzeuge der "
+         "Baujahre 2020 bis 2022.")
+ra = lauf(golf(**G8), {"identitaet": G8_ID, "rueckruf": [
+    t("https://www.adac.de/news/rueckruf-vw-golf-8-airbag", "VW Golf 8: Rückruf wegen Airbag nach Softwarefehler", _KERN)]})
+check("B9 Gegenprobe: Titel mit weiterem Bauteil (Softwarefehler) bleibt eigener Eintrag", len(web_aktionen(ra)) == 2,
+      str([i.titel for i in web_aktionen(ra)]))
+
+
+# ══ C) KCR-15: Duster-Identität über den echten Tavily-Rechercheweg ═══════════
+print("\n== C: KCR-15 Dacia Duster 2018 — Identität bei Trefferstreuung ==")
+from app import web_search as ws  # noqa: E402
+from app.technical_research import TavilyTechnicalResearchProvider  # noqa: E402
+
+DUSTER_TEXT = ("Dacia Duster, 1.5 dCi mit 115 PS und Schaltgetriebe, 85.000 km. Ein Vorbesitzer, laut Inserat "
+               "unfallfrei. Öl- und Filterwechsel bei 81.000 km sind per Rechnung belegt. Für frühere Wartungen liegen "
+               "nur einzelne Belege vor. Ein Nachweis zum Zahnriemenwechsel liegt nicht vor. An der Beifahrertür ist "
+               "ein kleiner Kratzer. HU bis Mai 2028.")
+
+
+def duster(**kw):
+    base = dict(marke="Dacia", modell="Duster", baujahr=2018, kilometerstand=85000,
+                motor="1.5 dCi 115 PS, Frontantrieb", kraftstoff="diesel", leistung_ps=115, getriebe="manuell",
+                ausstattung=["Klimaanlage", "Navigation", "Rückfahrkamera", "Tempomat", "Bluetooth"],
+                preis_eur=11900, beschreibung=DUSTER_TEXT, unfallfrei="ja", vorbesitzer=1,
+                tuev_bis="05/2028", verkaeuferart="privat", servicehistorie="teilweise")
+    base.update(kw)
+    return KaufCheckRequest(**base)
+
+
+# SYNTHETISCH: Runde 1 wie live (16 ausgerichtete Treffer, nur EINE vertrauenswürdige Domain), Nachsuche auf
+# Fachdomains mit zwei unabhängigen Seiten.
+RUNDE1 = [t("https://www.adac.de/rund-ums-fahrzeug/autokatalog/marken-modelle/dacia/duster/",
+            "Dacia Duster 1.5 dCi 115 im Test", "Der Dacia Duster 1.5 dCi 115 PS ist ein Diesel mit Frontantrieb.")] + [
+    t(f"https://www.duster-fan-{i}.example/duster-1-5-dci", "Dacia Duster 1.5 dCi Erfahrungen",
+      "Der Dacia Duster 1.5 dCi mit 115 PS fährt mit Diesel.") for i in range(15)]
+NACH = [t("https://www.auto-motor-und-sport.de/marken-modelle/dacia/duster/", "Dacia Duster 1.5 dCi 115 technische Daten",
+          "Dacia Duster 1.5 dCi mit 115 PS, Diesel, Frontantrieb, Schaltgetriebe."),
+        t("https://www.autobild.de/marken-modelle/dacia/duster/", "Dacia Duster Blue dCi 115 im Test",
+          "Der Dacia Duster 1.5 dCi leistet 115 PS und ist ein Diesel.")]
+
+
+class FakeTavily:
+    def __init__(self, runde1, nach):
+        self.runde1, self.nach, self.calls = runde1, nach, []
+
+    async def search(self, query, *, count=8, exclude_domains=None, include_domains=None, **_kw):
+        self.calls.append((query, tuple(include_domains or ())))
+        if "technische Daten" in query or "Generation Baureihe" in query:
+            if include_domains and "autobild.de" in include_domains:
+                return list(self.nach)
+            if not include_domains:
+                return list(self.runde1) if "technische Daten" in query else []
+        return []
+
+    async def extract(self, urls):
+        return {}, {"angefragt": len(urls), "aus_cache": 0, "extract_calls": 0, "extract_urls": 0, "erfolge": 0,
+                    "fehler": len(urls)}
+
+
+def recherche_duster(fake, **ziel_kw):
+    ws.tavily_search = tr.tavily_search = fake.search
+    tr.hole_raw_content = fake.extract
+    prov = TavilyTechnicalResearchProvider()
+    return asyncio.run(prov.recherchiere(marke="Dacia", modell="Duster", baujahr=2018,
+                                         motor="1.5 dCi 115 PS, Frontantrieb", ausgeloest_durch="db_miss",
+                                         ziel={"leistung_ps": 115, **ziel_kw}))
+
+
+f1 = FakeTavily(RUNDE1, NACH)
+res1 = recherche_duster(f1)
+nach_calls = [c for c in f1.calls if c[1] and "technische Daten" in c[0]]
+check("C1 Runde 1 allein belegt die Identität nicht (eine Domain) -> genau EINE gezielte Nachsuche auf Fachdomains",
+      len(nach_calls) == 1 and set(nach_calls[0][1]) == {"adac.de", "auto-motor-und-sport.de", "autobild.de"},
+      str(f1.calls))
+check("C2 Identität nach der Nachsuche belegt (zwei unabhängige Domains), Rückruf-/Technikphase läuft",
+      res1.identitaet.belegt and res1.identitaet.belegende_domains >= 2 and "rueckruf" in res1.phasen,
+      f"belegt={res1.identitaet.belegt} domains={res1.identitaet.belegende_domains} phasen={res1.phasen}")
+f2 = FakeTavily(RUNDE1, [t("https://www.adac.de/rund-ums-fahrzeug/autokatalog/marken-modelle/dacia/duster/2018/",
+                            "Dacia Duster 1.5 dCi technische Daten", "Dacia Duster 1.5 dCi mit 115 PS, Diesel.")])
+res2 = recherche_duster(f2)
+check("C3 Gegenprobe: Nachsuche bringt nur dieselbe Domain erneut -> Identität bleibt unbelegt (Schwelle unverändert)",
+      not res2.identitaet.belegt and "rueckruf" not in res2.phasen,
+      f"belegt={res2.identitaet.belegt} domains={res2.identitaet.belegende_domains}")
+f3 = FakeTavily([t("https://www.irgendwas.example/x", "Kochrezepte", "Nichts zum Auto.")], NACH)
+res3 = recherche_duster(f3)
+check("C4 Gegenprobe: kein Treffer nennt Marke und Modell -> keine Nachsuche (keine Zusatzkosten)",
+      not [c for c in f3.calls if c[1] and "technische Daten" in c[0]] and not res3.identitaet.belegt, str(f3.calls))
+f4 = FakeTavily(RUNDE1 + NACH, [])
+res4 = recherche_duster(f4)
+check("C5 Gegenprobe: Runde 1 belegt bereits -> keine Nachsuche",
+      res4.identitaet.belegt and not [c for c in f4.calls if c[1] and "technische Daten" in c[0]], str(f4.calls))
+
+
+async def _lauf_tavily(req, fake):
+    """Voller KaufCheck über den ECHTEN Tavily-Rechercheweg (nur `tavily_search` gestubbt)."""
+    ws.tavily_search = tr.tavily_search = fake.search
+    tr.hole_raw_content = fake.extract
+    orig = (kc.call_gemini_json, kc.tavily_search_with_fallback, kc.marktpreis_recherche_moeglich,
+            kc.vertiefe_marktrecherche, kc._heute)
+
+    async def gemini(system, user):
+        return {"risiko_evidence_ids": []}
+
+    async def verboten(*a, **k):
+        raise AssertionError("Marktprovider darf nicht laufen")
+
+    kc.call_gemini_json, kc.tavily_search_with_fallback, kc.vertiefe_marktrecherche = gemini, verboten, verboten
+    kc.marktpreis_recherche_moeglich = lambda *a: False
+    kc._heute = lambda: dt.date(2026, 12, 18)
+    try:
+        return KaufCheckResponse(**await kc.run_kaufcheck(req))
+    finally:
+        (kc.call_gemini_json, kc.tavily_search_with_fallback, kc.marktpreis_recherche_moeglich,
+         kc.vertiefe_marktrecherche, kc._heute) = orig
+
+
+# Die amtlichen Duster-Zeilen (KBA 10549/9683, live am 13.12. sichtbar) liegen nur in der Produktions-DB, nicht im
+# Offline-Seed. Der ECHTE Vertrauensgate-Aufruf läuft unverändert; nur die DB-Leseschicht liefert eine
+# SYNTHETISCHE canonical-Zeile, damit der sichtbare Pfad bis in Risiken/Fragen geprüft werden kann.
+from app import kba_canonical_lookup as kcl  # noqa: E402
+from app import database as db_mod  # noqa: E402
+KBA_ZEILE = {"id": 99001, "datum": "2021-03-24", "betroffene_baujahre": "2017-2019",
+             "mangel": "SYNTHETISCH: Überhitzung eines Bauteils kann zum Fahrzeugbrand führen.",
+             "abhilfe": "Austausch des Bauteils.", "kba_referenz": "99999", "_trust": "verified",
+             "canonical_make": "DACIA", "canonical_nameplate": "DUSTER"}
+VERTRAUEN: list[str] = []
+_orig_kba = kc.get_rueckrufe_fuer_identity
+
+
+def _kba_mit_protokoll(identity):
+    db_mod.get_rueckrufe_canonical_fuer_identity = lambda make, kandidaten, jahr: (
+        [dict(KBA_ZEILE)] if make == "DACIA" and "DUSTER" in kandidaten else [])
+    zeilen, vertrauen = _orig_kba(identity)
+    VERTRAUEN.append(vertrauen)
+    return zeilen, vertrauen
+
+
+kc.get_rueckrufe_fuer_identity = _kba_mit_protokoll
+rd_vorher = asyncio.run(_lauf_tavily(duster(), FakeTavily(RUNDE1, [])))
+rd = asyncio.run(_lauf_tavily(duster(), FakeTavily(RUNDE1, NACH)))
+kc.get_rueckrufe_fuer_identity = _orig_kba
+kba_v = [i for i in rd_vorher.insights if i.kategorie == "rueckruf"]
+kba_n = [i for i in rd.insights if i.kategorie == "rueckruf"]
+check("C6 Live-Bild ohne Nachsuche reproduziert: Identität nicht bestätigt, KBA-Gate lässt nichts durch",
+      "Fahrzeugidentität nicht bestätigt" in (rd_vorher.empfehlung_anzeige or "") and not kba_v
+      and VERTRAUEN[0] != "allowed", f"{rd_vorher.empfehlung_anzeige} {VERTRAUEN}")
+check("C7 mit Nachsuche: Marke/Modell bestätigt, Webrecherche in der Datenbasis",
+      "Fahrzeugidentität nicht bestätigt" not in (rd.empfehlung_anzeige or "") and "Webrecherche" in rd.datenbasis,
+      f"{rd.empfehlung_anzeige} {rd.datenbasis}")
+check("C8 KBA-Modellrückruf wieder sichtbar, als Modell (keine Baureihe) und mit FIN-Prüfung",
+      len(kba_n) == 1 and "Modell" in _j(kba_n[0].model_dump()) and kba_n[0].rueckruf_baureihe_bekannt is False
+      and any("FIN" in a.titel and "Rückrufaktion" in a.titel for a in liste(rd, "verkaeuferfragen")),
+      str([(i.titel, i.rueckruf_baureihe_bekannt) for i in kba_n]))
+spez_d = " ".join(a.titel for a in liste(rd, "verkaeuferfragen", "spezifisch"))
+dok_d = " ".join(a.titel for a in liste(rd, "dokumente", "spezifisch"))
+check("C9 Regression KCR-08/12: Zahnriemenfrage und Unterlage, Öl- und Filterwechsel 81.000 km bleiben erhalten",
+      "Zahnriemen" in spez_d and "Zahnriemen" in dok_d and "81.000 km" in spez_d, spez_d + " || " + dok_d)
+check("C10 KCR-13: kein Mild-Hybrid für den 1.5 dCi aus Modellpalettenseiten", not nirgends(rd, r"Mild-?Hybrid|MHEV"),
+      str(nirgends(rd, r"Mild-?Hybrid|MHEV")))
+
+
+# ══ D) KCR-13: Elektrifizierung nur gebunden an die angegebene Motorisierung ══
+print("\n== D: KCR-13 Mild-Hybrid nur mit Motorbezug ==")
+from app.technical_research import werte_identitaet_aus  # noqa: E402
+PALETTE = [t("https://www.dacia.at/modelle/duster.html", "Dacia Duster – Modelle und Motoren",
+             "Der Dacia Duster ist als Diesel 1.5 dCi mit 115 PS erhältlich. Der TCe 130 ist ein Mild-Hybrid mit "
+             "48-Volt-Technik."),
+           t("https://www.dacia.co.uk/duster.html", "Dacia Duster range",
+             "Dacia Duster: 1.5 dCi 115 PS diesel. Der Benziner TCe 130 als Mild-Hybrid.")]
+zd = tr._ziel("Dacia", "Duster", 2018, "1.5 dCi 115 PS, Frontantrieb", {"leistung_ps": 115})
+idd, _ = werte_identitaet_aus(PALETTE, zd)
+check("D1 Modellpalette mit fremdem Mild-Hybrid-Motor: kein Mild-Hybrid für den 1.5 dCi", idd.powertrain is None,
+      str(idd.powertrain))
+GEBUNDEN = [t("https://www.adac.de/vw-golf-8-etsi", "VW Golf 1.5 eTSI im Test",
+              "Der VW Golf 1.5 eTSI mit 150 PS ist ein Mild-Hybrid."),
+            t("https://www.auto-motor-und-sport.de/vw-golf-etsi", "VW Golf eTSI Daten",
+              "VW Golf 1.5 eTSI, 150 PS: Mild-Hybrid mit 48-Volt-Bordnetz.")]
+ide, _ = werte_identitaet_aus(GEBUNDEN, tr._ziel("Volkswagen", "Golf", 2021, "1.5 eTSI", {"leistung_ps": 150}))
+check("D2 Positivprobe: Mild-Hybrid im Satz der angegebenen Motorisierung -> MHEV", ide.powertrain == "MHEV",
+      str(ide.powertrain))
+idt, _ = werte_identitaet_aus([t(r["url"], r["title"], r["content"].replace("150 PS", "130 PS")) for r in GEBUNDEN],
+                              tr._ziel("Volkswagen", "Golf", 2021, "1.5 TSI", {"leistung_ps": 130}))
+check("D3 Gegenprobe: „1.5 eTSI Mild-Hybrid“ gilt nicht für einen „1.5 TSI“", idt.powertrain is None,
+      str(idt.powertrain))
+idx, _ = werte_identitaet_aus(GEBUNDEN, tr._ziel("Volkswagen", "Golf", 2021, None, {}))
+check("D4 ohne Motorangabe unverändert die Seitenauswertung", idx.powertrain == "MHEV", str(idx.powertrain))
+
+print()
+if FAILS:
+    print(f"EXIT 1 — {len(FAILS)} FAIL: {FAILS}")
+    sys.exit(1)
+print("EXIT 0 — alle Prüfungen grün")
