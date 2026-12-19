@@ -631,10 +631,10 @@ MZ_PLAN = t("https://www.mazda.ca/globalassets/owners/maintenance/2025-cx-5-main
             "Spark plugs (Skyactiv-G Non-Turbo) Every 72,000 KM or 60 months.")
 
 
-def mazda_wartung(baujahr):
+def mazda_wartung(baujahr, fuel="diesel"):
     ab: list[dict] = []
     f = tr._extrahiere_fakten([MZ_PLAN], "wartung", marke="Mazda", modell="CX-5", baujahr=baujahr, abgelehnt=ab,
-                              fuel_ziel="diesel")
+                              fuel_ziel=fuel)
     return f, {a.get("grund") for a in ab}
 
 
@@ -642,13 +642,75 @@ f_k1, g_k1 = mazda_wartung(2017)
 check("K1 Mazda CX-5 2017: Plan für Modelljahr 2024/2025 liefert keine Wartungsangabe", not f_k1,
       str([x.bauteil for x in f_k1]))
 check("K2 Grund: baujahr_ausserhalb_modelljahr", "baujahr_ausserhalb_modelljahr" in g_k1, str(g_k1))
-f_k3, _ = mazda_wartung(2025)
-f_k4, _ = mazda_wartung(2023)
+# Umgestellt mit KCR-23: die Zündkerzenzeile des Plans gilt für einen Diesel ohnehin nicht -- die Gegenprobe prüft
+# nur die Modelljahr-Regel, daher ohne Diesel-Ziel.
+f_k3, _ = mazda_wartung(2025, fuel=None)
+f_k4, _ = mazda_wartung(2023, fuel=None)
 check("K3 Gegenprobe: Baujahr 2025 und Vorjahr 2023 (vorgezogenes Modelljahr) behalten den Plan", bool(f_k3) and bool(f_k4))
 check("K4 Modelljahre nur aus Titelanfang vor der Marke bzw. MY-Marker, nicht aus beliebigen Jahreszahlen",
       tr._dokument_modelljahre("https://x/y.pdf", MZ_TITEL, "Mazda") == {2024, 2025}
       and tr._dokument_modelljahre("https://x/y", "Mazda CX-5 im Dauertest 2017", "Mazda") == set()
       and tr._dokument_modelljahre("https://x/MY21-RC-Brochure.pdf", "Broschüre", "Lexus") == {2021})
+
+
+# ══ L) KCR-21 am belegten Live-Treffer, KCR-23 Zündkerzen beim Diesel ══════════
+print("\n== L: KCR-21 belegte Ursache (Originaltext mit Link-Markup), KCR-23 ==")
+# Struktur des Live-Treffers vom 19.12.2026 (Railway-Diagnose, Originaltext 5.139 Zeichen): Titelzeile, zweizeilige
+# Schlagzeile, Betroffenheitssatz mit Modellaufzählung, Zeitraumsatz mit verlinkten Modellnamen (Link-Ziele mit
+# Generationscodes), X5-Zwischenüberschrift. Sätze PARAPHRASIERT, Link-Ziele im Stil des Originals.
+_AMS = "https://www.auto-motor-und-sport.de/marken-modelle/bmw"
+SG_ROH = (f"# {SG_TITEL}\n\nBMW-Rückruf : Probleme mit dem Starter-Generator\n\n"
+          "BMW muss den Starter-Generator samt Leitung prüfen. Betroffen sind weltweit rund 37.000 Autos der Baureihen "
+          "3er, 4er, 5er, X3 und X5.\n\n"
+          f"BMW ruft weltweit 37.430 Fahrzeuge der Modellreihen [3er]({_AMS}/3er/g20-g21-g80/) , [4er]({_AMS}/4er/g22/) "
+          f", [5er]({_AMS}/5er/g60-g61/) , [X3]({_AMS}/x3/g01/) und [X5]({_AMS}/x5/g05/) aus dem Produktionszeitraum Juli "
+          "2024 bis März 2025 zurück. Grund ist ein möglicherweise mangelhaft gefertigter Starter-Generator.\n\n"
+          "## X5 nur in chinesischer Langversion betroffen\n\nFür den deutschen Markt spielt der X5 hier keine Rolle.")
+SG_LIVE = {"url": SG_URL, "title": SG_TITEL, "content": "BMW-Rückruf : Probleme mit dem Starter-Generator",
+           "raw_content": SG_ROH}
+
+
+def sg_live(**kw):
+    treffer, _ = tr._mit_originaltext([dict(SG_LIVE)])
+    ab: list[dict] = []
+    f = tr._extrahiere_fakten(treffer, "rueckruf", marke="BMW", modell="3er", abgelehnt=ab, **kw)
+    return f, {a.get("grund") for a in ab}
+
+
+f_l1, g_l1 = sg_live(baujahr=2016, generation="F30", generation_cluster=["F30"], leistung_ps=190, fuel_ziel="diesel",
+                     motor="320d, Heckantrieb")
+check("L1 BMW 3er F30 2016: kein Starter-Generator-Rückruf (Zeitraumsatz greift am Originaltext)", not f_l1,
+      str([(x.bauteil, x.aussage[:50]) for x in f_l1]))
+check("L2 Grund: baujahr_ausserhalb_artikel", "baujahr_ausserhalb_artikel" in g_l1, str(g_l1))
+f_l3, _ = sg_live(baujahr=2025, generation="G20", generation_cluster=["G20"])
+check("L3 Gegenprobe 3er G20 2025: genau EIN Eintrag, Fahrzeug möglich betroffen, Geltung 2024–2025",
+      len(f_l3) == 1 and f_l3[0].applicability == "vehicle_possible" and "2024" in (f_l3[0].geltungsbereich or ""),
+      str([(x.applicability, x.geltungsbereich, x.aussage[:40]) for x in f_l3]))
+check("L4 Link-Ziele sind kein Seitentext", tr._ohne_markdown_links(f"Modelle [3er]({_AMS}/3er/g20/) , [X5]({_AMS}/x5/) und "
+                                                                  "![Bild](https://x/y.jpg)mehr.")
+      == "Modelle 3er, X5 und mehr.")
+check("L5 Modellnennung nur in Aufzählung ist kein Zielbezug, eigene Nennung schon",
+      not tr._scope_mit_zielbezug(["Betroffen sind 37.000 Autos der Baureihen 3er, 4er, 5er, X3 und X5."], "3er")
+      and tr._scope_mit_zielbezug(["Betroffen sind nur 3er Limousinen."], "3er"))
+MZ21 = t("https://www.mazda.ca/globalassets/owners/601399p_MazdaCX5_SchMaint2021_E_HR.pdf",
+         "601399p_MazdaCX5_SchMaint2021_E_HR",
+         "MAZDA CX-5 scheduled maintenance. 80,000 KM: Includes 40,000 KM service, plus: - Replace spark plugs (except "
+         "CX-5 equipped with SKYACTIV-G 2.5 T with Dynamic Pressure Turbo [DPT] should be replaced every 64,000 KM).")
+
+
+def mz21(fuel):
+    ab: list[dict] = []
+    f = tr._extrahiere_fakten([MZ21], "wartung", marke="Mazda", modell="CX-5", baujahr=2017, abgelehnt=ab,
+                              fuel_ziel=fuel)
+    return f, {a.get("grund") for a in ab}
+
+
+f_l6, g_l6 = mz21("diesel")
+check("L6 KCR-23 Diesel: Zündkerzenwechsel ergibt keine Wartungsangabe", not f_l6 and
+      "wartung_kraftstoff_widerspruch" in g_l6, str([x.bauteil for x in f_l6]) + str(g_l6))
+f_l7, _ = mz21("benzin")
+check("L7 Gegenprobe Benziner: Angabe bleibt, Bauteil ist die Zündkerze, nicht „Turbo“",
+      len(f_l7) == 1 and "spark" in (f_l7[0].bauteil or "").lower(), str([x.bauteil for x in f_l7]))
 
 print()
 if FAILS:

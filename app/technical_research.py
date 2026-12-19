@@ -1136,6 +1136,20 @@ def _url_schluessel(url: str) -> str:
     return u.split("#")[0].rstrip("/")
 
 
+# KCR-21 (Live 19.12.2026, BMW F30): der Originaltext (Markdown) setzt Modellnamen als Links
+# („[3er](https://…/bmw/3er/g20-g21-g80/) , [4er](…)“). Der Satz mit dem Produktionszeitraum wurde dadurch länger als
+# die Satzgrenze von `_saetze()` (300 Zeichen) und fiel samt Zeitfenster weg. Link-ZIELE sind kein Seitentext:
+# „[Text](URL)“ wird zu „Text“, Bild-Links entfallen.
+_RE_MD_BILD = re.compile(r"!\[[^\]]*\]\([^)\s]*\)")
+_RE_MD_LINK = re.compile(r"\[([^\]\n]{0,200})\]\((?:https?://|/)[^)\s]*\)")
+
+
+def _ohne_markdown_links(text: str) -> str:
+    text = _RE_MD_BILD.sub("", text or "")
+    text = _RE_MD_LINK.sub(lambda m: m.group(1), text)
+    return re.sub(r"[ \t]+([,.;:])", r"\1", text)
+
+
 def _kuerze_originaltext(text: str) -> tuple[str, bool]:
     if len(text) <= _ORIGINALTEXT_MAX_ZEICHEN:
         return text, False
@@ -1285,7 +1299,7 @@ def _mit_originaltext(treffer: list[dict]) -> tuple[list[dict], dict[str, int]]:
         snippet = r.get("content")
         eigen_raw = r.get("raw_content") if isinstance(r.get("raw_content"), str) else None
         if raw:
-            text, gekuerzt = _kuerze_originaltext(raw)
+            text, gekuerzt = _kuerze_originaltext(_ohne_markdown_links(raw))
             stat["volltext"] += 1
             stat["gekuerzt"] += int(gekuerzt)
             # Diagnose (ohne Wirkung): Laengen und Snippet-Abgleich vor/nach Kuerzung, je Treffer.
@@ -5668,6 +5682,9 @@ _WARTUNG_VOKABULAR_ERWEITERUNG: dict[str, str] = {
     # Markensonderregel -- betrifft jede Quelle mit dieser gaengigen
     # Kurzform, unabhaengig von Marke/Modell.
     "oel und filterwechsel": "motoroel",
+    # KCR-23 (Live 19.12.2026, Mazda CX-5 Diesel): „Replace spark plugs (… Dynamic Pressure Turbo …)“ wurde als
+    # Wartung „Turbo“ gelesen -- der englische Begriff für Zündkerzen fehlte. Reines Sprachmuster.
+    "spark plug": "zuendung",
 }
 
 
@@ -6138,6 +6155,14 @@ def _schlagzeile_zur_aktion(titel: str | None, saetze: list[str], vokabular: dic
                         and (_rueckruf_bauteil(w[:1].upper() + w[1:])
                              or any(m != teil and len(m) >= 4 and m in w for m in vokabular))}
     return None if weitere_bauteile else zeile
+
+
+def _ist_titelkopie(satz: str | None, titel: str | None) -> bool:
+    """KCR-21: der Satz besteht nur aus Wörtern des Seitentitels (Markdown-Titelzeile, zweizeilige Schlagzeile)."""
+    def w(t):
+        return {x for x in re.findall(r"[\wäöüß]+", _norm((t or "").lstrip("# ")))}
+    ws, wt = w(satz), w(titel)
+    return len(ws) >= 3 and bool(wt) and ws <= wt
 
 
 def _geltung_aus_saetzen(saetze: list[str], baujahr: int | None) -> tuple[bool | None, str | None, tuple | None]:
@@ -7374,8 +7399,15 @@ def _scope_mit_zielbezug(saetze: list[str], modell: str | None) -> bool:
     Zeitraum oder ein Variantenmerkmal. „X5 nur in Langversion betroffen“ oder „37.000 Fahrzeuge betroffen“ nicht."""
     m = _norm(modell) if modell else None
     for s in saetze or []:
-        if (m and re.search(r"(?<![\w-])" + re.escape(m) + r"(?![\w-])", _norm(s))) or _RE_SCOPE_MERKMAL.search(s) \
-                or _zeitraum_aussage(s) is not None:
+        # Eine Nennung des Zielmodells NUR als Glied einer Modellaufzählung („Baureihen 3er, 4er, 5er, X3 und X5“) ist
+        # kein Bezug auf dieses Fahrzeug (Live 19.12.2026, belegter Treffer).
+        im_text = bool(m and re.search(r"(?<![\w-])" + re.escape(m) + r"(?![\w-])", _norm(s)))
+        if im_text and m in _aufzaehlung_mit_modell(s, modell):
+            rest = _norm(s)
+            for g in _RE_AUFZAEHLUNG.findall(s):
+                rest = rest.replace(_norm(g), " ")
+            im_text = bool(re.search(r"(?<![\w-])" + re.escape(m) + r"(?![\w-])", rest))
+        if im_text or _RE_SCOPE_MERKMAL.search(s) or _zeitraum_aussage(s) is not None:
             return True
     return False
 
@@ -7714,13 +7746,23 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                                   "modelljahre": sorted(_mj)})
                 continue
         artikel_passt, artikel_fenster = None, None
-        bindung, rueckblicke, schlagzeile = {}, set(), None
+        bindung, rueckblicke, schlagzeile, schlagzeilen = {}, set(), None, set()
         if kategorie == "rueckruf":
             # KCR-07 (Nachauftrag): Zeitfenster und Variantenbedingungen gelten je belegter Aktion
             # (`_aktionsbindung`), nicht für den ganzen Artikel.
             saetze_r = _rueckruf_saetze(f"{r.get('title') or ''}. {r.get('content') or ''}")
             schlagzeile = _schlagzeile_zur_aktion(r.get("title"), saetze_r, vokabular, marke, modell)
-            bindung, rueckblicke = _aktionsbindung([s for s in saetze_r if s != schlagzeile], vokabular)
+            # KCR-21 (Live 19.12.2026): Markdown-Titelzeile „# …“ und zweizeilige Schlagzeile („BMW-Rückruf : Probleme
+            # mit dem Starter-Generator“) sind weitere Kopien derselben Titelzeile -- bisher je ein eigener Eintrag.
+            # Ohne eigene Aktionsaussage neben den Kopien bleibt GENAU eine (die längste) als Aktion stehen.
+            schlagzeilen = set()
+            if schlagzeile:
+                kopien = [s for s in saetze_r if s != schlagzeile and _ist_titelkopie(s, r.get("title"))]
+                eigene = [s for s in saetze_r if s != schlagzeile and s not in kopien
+                          and _aktions_schluessel(s, vokabular)]
+                behalten = set() if (eigene or not kopien) else {max(kopien, key=len)}
+                schlagzeilen = {schlagzeile} | (set(kopien) - behalten)
+            bindung, rueckblicke = _aktionsbindung([s for s in saetze_r if s not in schlagzeilen], vokabular)
         # RC-W3 (Release-Risiko 1): die obere 300-Zeichen-Grenze von `_saetze()`
         # verwarf einen realistischen, langen Multi-Claim-Satz VOLLSTÄNDIG,
         # bevor die Claim-Segmentierung ihn überhaupt sehen konnte — nur für
@@ -7961,7 +8003,7 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                 grund_satz = None
                 gebunden: list[str] = []
                 if kategorie == "rueckruf":
-                    if claim == schlagzeile:
+                    if claim == schlagzeile or claim in schlagzeilen:
                         abgelehnt.append({"url": url, "kategorie": kategorie,
                                           "grund": "rueckruf_schlagzeile_zur_aktion", "satz": claim[:120]})
                         continue
@@ -8027,6 +8069,12 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                     # generischer Bauteil-Fallback).
                     abgelehnt.append({"url": url, "kategorie": kategorie,
                                       "grund": "no_component", "satz": claim[:120]})
+                    continue
+                if (kategorie == "wartung" and fuel_ziel == "diesel"
+                        and any(sch == "zuendung" for _m, sch in treffer_voc)):
+                    # KCR-23: Zündkerzen-/Zündungswartung gehört zum Ottomotor -- für einen Diesel gilt sie nicht.
+                    abgelehnt.append({"url": url, "kategorie": kategorie, "grund": "wartung_kraftstoff_widerspruch",
+                                      "satz": claim[:120]})
                     continue
                 for muster, schluessel in treffer_voc:
                     if (kategorie == "rueckruf" and passt is not True
