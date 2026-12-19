@@ -18,6 +18,9 @@ pydantic==2.13.4
 
 # Vektor-Datenbank (Fließtext, Embedding lokal via ONNX)
 chromadb==1.5.9
+# chromadb 1.5.9 ruft Tokenizer.enable_truncation() auf, das tokenizers 1.0.0 nicht mehr kennt
+# (Build-Abbruch im Embedding-Warmup, Railway 19.12.2026). Lokal geprüft: 0.23.3.
+tokenizers==0.23.3
 
 # LLM-Anbindung (Google Gemini)
 google-genai==2.7.0
