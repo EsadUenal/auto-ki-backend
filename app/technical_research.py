@@ -7363,6 +7363,23 @@ def _aufzaehlung_mit_modell(satz: str, modell: str | None) -> set[str]:
     return aus
 
 
+_RE_SCOPE_MERKMAL = re.compile(
+    r"diesel|benzin|hybrid|elektr|plug-in|erdgas|autogas|allrad|4x4|frontantrieb|heckantrieb|automatik|schaltgetriebe"
+    r"|doppelkupplung|\b\d{2,3}\s*(?:ps|kw)\b|\b\d[.,]\d\s*(?:l\b|liter)|motor|produ|gebaut|hergestellt|baujahr"
+    r"|modelljahr|bauzeitraum|\bfin\b|fahrgestell|zulassung", re.IGNORECASE)
+
+
+def _scope_mit_zielbezug(saetze: list[str], modell: str | None) -> bool:
+    """KCR-21: mindestens ein Betroffenheitssatz kann für das Zielfahrzeug gelten -- er nennt das Zielmodell, einen
+    Zeitraum oder ein Variantenmerkmal. „X5 nur in Langversion betroffen“ oder „37.000 Fahrzeuge betroffen“ nicht."""
+    m = _norm(modell) if modell else None
+    for s in saetze or []:
+        if (m and re.search(r"(?<![\w-])" + re.escape(m) + r"(?![\w-])", _norm(s))) or _RE_SCOPE_MERKMAL.search(s) \
+                or _zeitraum_aussage(s) is not None:
+            return True
+    return False
+
+
 def _ist_substanziell(satz: str, marke: str | None, modell: str | None,
                       bauteil: str | None) -> bool:
     aufzaehlung = _aufzaehlung_mit_modell(satz, modell)
@@ -8157,7 +8174,11 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
             # Bauteil+"Rückruf", ohne jeden inhaltlichen Überschuss). Fehlende
             # Scope-Information ist NICHT dasselbe wie "gesamte Baureihe
             # betroffen" — siehe Moduldocstring `_ist_substanziell`.
-            if (e["passt"] is not True and not scope_text
+            # KCR-21 (Nachprüfung live 19.12.2026, BMW F30): „X5 nur in chinesischer Langversion betroffen“ bzw. „37.000
+            # Fahrzeuge betroffen“ galt als Scope-Information und hob die Substanzprüfung der reinen Schlagzeile auf. Ein
+            # Betroffenheitssatz trägt nur dann Geltung für DIESES Fahrzeug, wenn er das Zielmodell, einen Zeitraum oder
+            # ein Variantenmerkmal nennt (`_scope_mit_zielbezug`); sonst entscheidet die Substanz der Aussage selbst.
+            if (e["passt"] is not True and not (scope_text and _scope_mit_zielbezug(scope_saetze, modell))
                     and not _ist_substanziell(e["aussage"], marke, modell, e["bauteil"])):
                 quelle_url = e["treffer"][0].get("url") if e["treffer"] else None
                 abgelehnt.append({"url": quelle_url, "kategorie": kategorie,

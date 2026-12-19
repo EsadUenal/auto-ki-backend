@@ -608,6 +608,20 @@ check("J6 Golf: Überschrift, die das Modell nur in einer Modellaufzählung nenn
 rj2 = lauf(golf(**G8), {"identitaet": G8_ID, "rueckruf": [HITZE]})
 check("J7 Gegenprobe: Rückruf mit Artikeltext bleibt sichtbar (Golf 8, I3 unverändert)", len(web_aktionen(rj2)) == 1)
 
+# Live-Nachprüfung 19.12.2026 (74d60b7): der Treffer trug neben der Schlagzeile einen Betroffenheitssatz ohne Bezug
+# zum Zielfahrzeug -- er galt als Scope-Information und hob die Substanzprüfung auf (zwei Einträge, wie live).
+# PARAPHRASE der Zwischenüberschrift „X5 nur in chinesischer Langversion betroffen“.
+SG_X5 = t(SG_URL, SG_TITEL, f"# {SG_TITEL}\n\nBMW-Rückruf : Probleme mit dem Starter-Generator\n\n"
+          "## X5 nur in chinesischer Langversion betroffen\n\nIn Deutschland ist der X5 nur als Langversion betroffen.")
+f_j8, g_j8 = bmw_fakten([SG_X5])
+check("J8 Betroffenheitssatz zu anderem Modell (X5) rettet die Schlagzeile nicht", not f_j8 and "rueckruf_ohne_substanz" in g_j8,
+      str([x.bauteil for x in f_j8]) + str(g_j8))
+f_j9, _ = bmw_fakten([t(SG_URL, SG_TITEL, f"# {SG_TITEL}\n\nWeltweit sind rund 37.000 Fahrzeuge betroffen.")])
+check("J9 bloße Stückzahl „… Fahrzeuge betroffen“ ist keine Geltung", not f_j9, str([x.bauteil for x in f_j9]))
+f_j10, _ = bmw_fakten([t(SG_URL, SG_TITEL, f"# {SG_TITEL}\n\nBetroffen sind 3er mit Dieselmotor.")])
+check("J10 Gegenprobe: Betroffenheitssatz mit Zielmodell/Variante bleibt Geltung (Hinweis bleibt, FIN prüfen)",
+      len(f_j10) == 1 and f_j10[0].applicability != "confirmed_by_vin", str([(x.bauteil, x.applicability) for x in f_j10]))
+
 # ══ K) KCR-22: Wartungsplan eines anderen Modelljahrs ══════════════════════════
 print("\n== K: KCR-22 Wartungsplan gilt nur für seine Modelljahre ==")
 # Titel wörtlich (mazda.ca, Live-Treffer 19.12.2026), Inhalt SYNTHETISCH im Tabellenstil des Plans.
