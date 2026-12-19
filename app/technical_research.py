@@ -2082,6 +2082,21 @@ def _modelljahr_fenster(url: str | None, titel: str | None) -> tuple[int, int] |
     return (j, j)
 
 
+def _dokument_modelljahre(url: str | None, titel: str | None, marke: str | None) -> set[int]:
+    """KCR-22: Modelljahre, auf die sich ein Dokument ausdrücklich bezieht -- Modelljahr-Marker in Titel/Dateiname
+    (`_modelljahr_marker`) sowie die englische Titelkonvention „<Jahr>[ | <Jahr>] <Marke> …“ („2024 | 2025 MAZDA
+    CX-5 …“): Jahreszahlen unmittelbar VOR dem Markennamen am Titelanfang. Eine bloße Jahreszahl an anderer Stelle
+    (Veröffentlichungs-, Testdatum) zählt nicht."""
+    dateiname = (url or "").split("#")[0].split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+    jahre = _modelljahr_marker(titel) | _modelljahr_marker(dateiname)
+    if marke and titel:
+        m = re.match(r"^\W*((?:19|20)\d{2}(?:\s*[|/,&–-]\s*(?:19|20)\d{2})*)\s+" + re.escape(marke) + r"\b",
+                     titel.strip(), re.IGNORECASE)
+        if m:
+            jahre |= {int(j) for j in re.findall(r"(?:19|20)\d{2}", m.group(1))}
+    return {j for j in jahre if 1980 <= j <= 2039}
+
+
 _RE_GETRIEBE_MANUELL = re.compile(r"\b(\d)\s*-?\s*gang[- ]?(?:schaltgetriebe|handschaltung|manuell\w*)"
                                   r"|\b(sechs|f(?:ü|ue)nf)gang[- ]?(?:schaltgetriebe|handschaltung)"
                                   r"|\b(\d)-speed manual", re.I)
@@ -7670,6 +7685,16 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
             if _tf and not (_tf[0] <= baujahr <= _tf[1]):
                 abgelehnt.append({"url": url, "kategorie": kategorie, "grund": "titel_zeitfenster_ausserhalb",
                                   "fenster": _tf})
+                continue
+        # KCR-22 (Live 19.12.2026, Mazda CX-5 2017): der Herstellerplan „2024 | 2025 MAZDA CX-5 FACTORY-RECOMMENDED
+        # MAINTENANCE“ lieferte Wartungsintervalle („Turbo“, „Non-Turbo“, „DIFFERENTIAL“) für ein 2017er Fahrzeug.
+        # Wartungspläne gelten je Modelljahr; nennt das Dokument seine Modelljahre (Titel/Dateiname), gilt es für ein
+        # Baujahr außerhalb nicht (Vorjahr des ersten Modelljahrs bleibt zulässig, ein Modelljahr kann vorgezogen beginnen).
+        if kategorie == "wartung" and baujahr:
+            _mj = _dokument_modelljahre(url, r.get("title"), marke)
+            if _mj and not (min(_mj) - 1 <= baujahr <= max(_mj)):
+                abgelehnt.append({"url": url, "kategorie": kategorie, "grund": "baujahr_ausserhalb_modelljahr",
+                                  "modelljahre": sorted(_mj)})
                 continue
         artikel_passt, artikel_fenster = None, None
         bindung, rueckblicke, schlagzeile = {}, set(), None

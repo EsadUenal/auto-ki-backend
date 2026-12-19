@@ -608,6 +608,34 @@ check("J6 Golf: Überschrift, die das Modell nur in einer Modellaufzählung nenn
 rj2 = lauf(golf(**G8), {"identitaet": G8_ID, "rueckruf": [HITZE]})
 check("J7 Gegenprobe: Rückruf mit Artikeltext bleibt sichtbar (Golf 8, I3 unverändert)", len(web_aktionen(rj2)) == 1)
 
+# ══ K) KCR-22: Wartungsplan eines anderen Modelljahrs ══════════════════════════
+print("\n== K: KCR-22 Wartungsplan gilt nur für seine Modelljahre ==")
+# Titel wörtlich (mazda.ca, Live-Treffer 19.12.2026), Inhalt SYNTHETISCH im Tabellenstil des Plans.
+MZ_TITEL = "2024 | 2025 MAZDA CX-5 FACTORY-RECOMMENDED MAINTENANCE"
+MZ_PLAN = t("https://www.mazda.ca/globalassets/owners/maintenance/2025-cx-5-maintenance.pdf", MZ_TITEL,
+            "MAZDA CX-5 maintenance schedule. Engine oil and oil filter: replace every 12,000 KM or 12 months. "
+            "Spark plugs (Skyactiv-G Non-Turbo) Every 72,000 KM or 60 months.")
+
+
+def mazda_wartung(baujahr):
+    ab: list[dict] = []
+    f = tr._extrahiere_fakten([MZ_PLAN], "wartung", marke="Mazda", modell="CX-5", baujahr=baujahr, abgelehnt=ab,
+                              fuel_ziel="diesel")
+    return f, {a.get("grund") for a in ab}
+
+
+f_k1, g_k1 = mazda_wartung(2017)
+check("K1 Mazda CX-5 2017: Plan für Modelljahr 2024/2025 liefert keine Wartungsangabe", not f_k1,
+      str([x.bauteil for x in f_k1]))
+check("K2 Grund: baujahr_ausserhalb_modelljahr", "baujahr_ausserhalb_modelljahr" in g_k1, str(g_k1))
+f_k3, _ = mazda_wartung(2025)
+f_k4, _ = mazda_wartung(2023)
+check("K3 Gegenprobe: Baujahr 2025 und Vorjahr 2023 (vorgezogenes Modelljahr) behalten den Plan", bool(f_k3) and bool(f_k4))
+check("K4 Modelljahre nur aus Titelanfang vor der Marke bzw. MY-Marker, nicht aus beliebigen Jahreszahlen",
+      tr._dokument_modelljahre("https://x/y.pdf", MZ_TITEL, "Mazda") == {2024, 2025}
+      and tr._dokument_modelljahre("https://x/y", "Mazda CX-5 im Dauertest 2017", "Mazda") == set()
+      and tr._dokument_modelljahre("https://x/MY21-RC-Brochure.pdf", "Broschüre", "Lexus") == {2021})
+
 print()
 if FAILS:
     print(f"EXIT 1 — {len(FAILS)} FAIL: {FAILS}")
