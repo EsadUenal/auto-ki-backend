@@ -7323,9 +7323,38 @@ def _kandidat_schluessel_fuer_risiko(kandidaten: dict, basis_schluessel: str, cl
         i += 1
 
 
+# KCR-21 (Live 19.12.2026, BMW 3er F30 2016): die Schlagzeile „BMW-Rückruf 3er, 4er, 5er, X3 und X5: Probleme mit dem
+# Starter-Generator“ galt als substanziell, weil die aufgezählten Schwester-Modelle („4er“, „5er“, „X3“, „X5“) und das
+# Allerweltswort „Probleme“ als Inhalt zählten. Sie sagt nichts über Geltung, Ursache oder Abhilfe (der Artikel selbst
+# nennt den Bauzeitraum 2024/2025 und wurde deshalb verworfen) -- übrig blieb ein Web-Rückruf aus der reinen Überschrift.
+# Eine Aufzählung mehrerer Modelle, in der das Zielmodell nur ein Glied ist, kurze Modell-/Baureihenbezeichnungen und
+# generische Problemwörter sind kein Inhalt. Ein Titelhinweis zum Zielmodell auf ein eigenes Bauteil („VW Golf 8:
+# Rückruf wegen Bremsleitung“) bleibt unverändert ein Prüfpunkt (KCR-08).
+_RE_MODELLBEZEICHNUNG_TOKEN = re.compile(r"^(?:\d{1,2}er|[a-z]{1,2}\d{1,2})$")
+_GENERISCHE_PROBLEMWORTE = frozenset({"problem", "probleme", "problemen", "aerger", "ärger"})
+_RE_AUFZAEHLUNG = re.compile(r"[\w-]+(?:\s*,\s*[\w-]+)+\s+(?:und|sowie|&)\s+[\w-]+", re.UNICODE)
+
+
+def _aufzaehlung_mit_modell(satz: str, modell: str | None) -> set[str]:
+    """Tokens einer Aufzählung („3er, 4er, 5er, X3 und X5“), in der das Zielmodell nur ein Glied ist."""
+    if not modell:
+        return set()
+    m_norm = _norm(modell)
+    aus: set[str] = set()
+    for m in _RE_AUFZAEHLUNG.finditer(satz or ""):
+        glieder = [_norm(g) for g in re.split(r"\s*,\s*|\s+(?:und|sowie|&)\s+", m.group(0)) if g.strip()]
+        if m_norm in glieder and len(glieder) >= 3:
+            aus.update(w for g in glieder for w in g.split())
+    return aus
+
+
 def _ist_substanziell(satz: str, marke: str | None, modell: str | None,
                       bauteil: str | None) -> bool:
-    return len(_inhaltstokens(satz, marke, modell, bauteil)) >= 3
+    aufzaehlung = _aufzaehlung_mit_modell(satz, modell)
+    inhalt = {w for w in _inhaltstokens(satz, marke, modell, bauteil)
+              if not _RE_MODELLBEZEICHNUNG_TOKEN.match(w) and w not in _GENERISCHE_PROBLEMWORTE
+              and _norm(w) not in aufzaehlung}
+    return len(inhalt) >= 3
 
 
 def _wartung_km_menge(text: str) -> frozenset[str]:

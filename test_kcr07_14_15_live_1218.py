@@ -566,6 +566,48 @@ check("I3 Gegenprobe Golf 8 2021: bleibt sichtbar, Betroffenheit offen",
       len(web_aktionen(ri2)) == 1 and web_aktionen(ri2)[0].applicability != "confirmed_by_vin",
       str([(i.titel, i.applicability) for i in web_aktionen(ri2)]))
 
+# ══ J) KCR-21: Web-Rückruf aus der reinen Überschrift ══════════════════════════
+print("\n== J: KCR-21 reine Überschrift ist kein Rückrufbeleg ==")
+# Titel wörtlich, Inhalt PARAPHRASE der Seitenstruktur (auto-motor-und-sport.de, 20.05.2025): Titelzeile, zweizeilige
+# Schlagzeile; der Artikeltext mit dem Bauzeitraum Juli 2024 bis März 2025 fehlt in diesem Treffer.
+SG_URL = "https://www.auto-motor-und-sport.de/verkehr/bmw-rueckruf-3er-4er-5er-x3-und-x5-48v-leistung-fehlerhaft-verschraubt/"
+SG_TITEL = "BMW-Rückruf 3er, 4er, 5er, X3 und X5: Probleme mit dem Starter-Generator"
+SG_NUR_TITEL = t(SG_URL, SG_TITEL, f"# {SG_TITEL}\n\nBMW-Rückruf : Probleme mit dem Starter-Generator")
+SG_VOLL = t(SG_URL, SG_TITEL,
+            f"# {SG_TITEL}\n\nBMW muss weltweit rund 37.000 Fahrzeuge aus dem Produktionszeitraum Juli 2024 bis März "
+            "2025 zurückrufen. Grund ist ein möglicherweise mangelhaft gefertigter Starter-Generator. In der Werkstatt "
+            "wird der Starter-Generator samt Leitung ersetzt.")
+
+
+def bmw_fakten(treffer):
+    ab: list[dict] = []
+    f = tr._extrahiere_fakten(treffer, "rueckruf", marke="BMW", modell="3er", baujahr=2016, generation="F30",
+                              generation_cluster=["F30"], abgelehnt=ab, leistung_ps=190, fuel_ziel="diesel",
+                              motor="320d, Heckantrieb", kilometerstand=112000)
+    return f, {a.get("grund") for a in ab}
+
+
+f_j1, g_j1 = bmw_fakten([SG_NUR_TITEL])
+check("J1 BMW 3er 2016: Überschrift ohne Artikeltext ergibt keinen Web-Rückruf", not f_j1,
+      str([x.bauteil for x in f_j1]))
+check("J2 Grund: rueckruf_ohne_substanz", "rueckruf_ohne_substanz" in g_j1, str(g_j1))
+f_j3, g_j3 = bmw_fakten([SG_VOLL])
+check("J3 Volltext mit Bauzeitraum 2024/2025: weiterhin verworfen (Zeitfenster)",
+      not f_j3 and "baujahr_ausserhalb_artikel" in g_j3, str(g_j3))
+check("J4 Schwester-Modellnamen und „Probleme“ zählen nicht als Inhalt",
+      not tr._ist_substanziell(SG_TITEL, "BMW", "3er", "Starter-Generator"))
+check("J5 Gegenprobe: inhaltliche Aussage bleibt substanziell",
+      tr._ist_substanziell("Rückruf BMW 3er: Kraftstoffleitung kann undicht werden, Werkstatt tauscht Leitung",
+                           "BMW", "3er", "Kraftstoffleitung"))
+# SYNTHETISCH: Aufzählung mit Modellnamen ohne Ziffern (Regel `_aufzaehlung_mit_modell`)
+VW_TITEL = "VW-Rückruf Golf, Passat, Tiguan und Touran: Ärger mit der Wasserpumpe"
+rj = lauf(golf(), {"identitaet": GOLF_ID, "rueckruf": [t("https://www.auto-motor-und-sport.de/verkehr/vw-rueckruf-x/",
+                                                         VW_TITEL, f"# {VW_TITEL}")]})
+check("J6 Golf: Überschrift, die das Modell nur in einer Modellaufzählung nennt, ergibt keinen Web-Rückruf",
+      not web_aktionen(rj) and not nirgends(rj, r"Wasserpumpe"), str([i.titel for i in web_aktionen(rj)]))
+rj2 = lauf(golf(**G8), {"identitaet": G8_ID, "rueckruf": [HITZE]})
+check("J7 Gegenprobe: Rückruf mit Artikeltext bleibt sichtbar (Golf 8, I3 unverändert)", len(web_aktionen(rj2)) == 1)
+
 print()
 if FAILS:
     print(f"EXIT 1 — {len(FAILS)} FAIL: {FAILS}")
