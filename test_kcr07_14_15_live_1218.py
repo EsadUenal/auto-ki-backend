@@ -745,8 +745,11 @@ check("M1 kein Eintrag „Dieselmotor“ aus „61.061 Fahrzeuge mit Dieselmotor
       not any("diesel" in (x.bauteil or "").lower() and "injektor" not in (x.bauteil or "").lower() for x in f_m),
       str([x.bauteil for x in f_m]))
 check("M2 Grund: rueckruf_stueckzahl_ohne_aktion", "rueckruf_stueckzahl_ohne_aktion" in g_m, str(g_m))
-check("M3 der Injektor-Hinweis bleibt erhalten (genau einer, Betroffenheit offen)",
-      len(f_m) == 1 and "injektor" in (f_m[0].bauteil or "").lower() and f_m[0].applicability != "confirmed_by_vin",
+# Umgestellt mit KCR-25 (20.12.2026): der Artikel gliedert ZWEI Aktionen in eigene Abschnitte -- statt eines
+# Schlagzeilen-Hinweises erscheinen beide Injektor-Aktionen getrennt, Betroffenheit offen.
+check("M3 die Injektor-Aktionen bleiben erhalten (Befestigung und Steuerkreis getrennt, Betroffenheit offen)",
+      len(f_m) == 2 and all("injektor" in (x.aussage or "").lower() for x in f_m)
+      and all(x.applicability != "confirmed_by_vin" for x in f_m),
       str([(x.bauteil, x.applicability) for x in f_m]))
 check("M4 Stückzahlerkennung: Zählsatz ja; Satz mit Defekt, Jahreszahlen oder Leistung nein",
       tr._ist_stueckzahlsatz("Von den beiden Rückrufen sind in Deutschland insgesamt 61.061 Fahrzeuge mit Dieselmotor betroffen.")
@@ -770,10 +773,50 @@ def zwei_aktionen(k1="", k2=""):
 f_m5 = zwei_aktionen(", Referenzcode 11111R", ", Referenzcode 22222R")
 check("M5 Gegenprobe: zwei Aktionen mit Stückzahl, Defekt und Kennung bleiben zwei Einträge", len(f_m5) == 2,
       str([x.bauteil for x in f_m5]))
-# Bekannte, vorbestehende Grenze (auf 82c843b identisch): ohne Kennung werden zwei Aktionen derselben Quelle gebündelt.
+# Umgestellt mit KCR-25: ohne Kennung wurden zwei Aktionen derselben Quelle über Allerwelts-Wörter („betrifft“,
+# „Fahrzeuge“) gebündelt. Verschiedene Bauteile ohne gegenseitigen Bezug bleiben jetzt getrennt.
 f_m6 = zwei_aktionen()
-check("M6 ohne Kennung: unverändert gegenüber der Basis (ein gebündelter Eintrag, kein Verlust)", len(f_m6) == 1,
-      str([x.bauteil for x in f_m6]))
+check("M6 ohne Kennung: Kraftstoffleitung und Bremsleitung bleiben zwei Einträge", len(f_m6) == 2
+      and any("brems" in (x.bauteil or "").lower() for x in f_m6), str([x.bauteil for x in f_m6]))
+
+
+# ══ N) KCR-25: Aktionen derselben Quelle ohne Kennung ══════════════════════════
+print("\n== N: KCR-25 Abschnittsaktionen ohne Kennung getrennt, echte Duplikate zusammengeführt ==")
+f_n1, g_n1 = mz_inj()
+check("N1 Mazda-Artikel: Injektorbefestigung und Injektor-Steuerkreis als zwei Aktionen",
+      any("anzugsmoment" in (x.aussage or "").lower() for x in f_n1)
+      and any("kurzschl" in (x.aussage or "").lower() for x in f_n1), str([x.aussage[:50] for x in f_n1]))
+check("N2 keine Sammel-Schlagzeile und kein Stückzahl-Eintrag daneben",
+      not any("injektor-problem" in (x.aussage or "").lower() or "61.061" in (x.aussage or "") for x in f_n1),
+      str([x.aussage[:50] for x in f_n1]))
+# Echte Duplikate über Quellen: derselbe Abschnittsinhalt bei einer zweiten Quelle bündelt je Aktion.
+_kopie = dict(MZ_INJ, url="https://www.example-autonews.de/mazda-injektor-rueckruf")
+treffer_n3, _ = tr._mit_originaltext([dict(MZ_INJ), _kopie])
+ab_n3: list[dict] = []
+f_n3 = tr._extrahiere_fakten(treffer_n3, "rueckruf", marke="Mazda", modell="CX-5", baujahr=2017, abgelehnt=ab_n3,
+                             fuel_ziel="diesel", motor="2.2 SKYACTIV-D 150 PS, Frontantrieb", leistung_ps=150)
+check("N3 echte Duplikate (zweite Quelle mit gleichem Inhalt) werden je Aktion zusammengeführt", len(f_n3) == 2,
+      str([(x.bauteil, len(x.quellen)) for x in f_n3]))
+# SYNTHETISCH: dieselbe Aktion innerhalb EINER Quelle zweimal beschrieben bleibt EIN Eintrag.
+EINS = t("https://www.adac.de/news/rueckruf-mazda-cx-5-kraftstoffpumpe", "Rückruf Mazda CX-5: Kraftstoffpumpe",
+         "Der Rückruf für den Mazda CX-5 betrifft die Kraftstoffpumpe, deren Gehäuse undicht werden kann. Beim Rückruf "
+         "wird die Kraftstoffpumpe mit dem undichten Gehäuse in der Werkstatt ausgetauscht.")
+ab_n4: list[dict] = []
+f_n4 = tr._extrahiere_fakten([EINS], "rueckruf", marke="Mazda", modell="CX-5", baujahr=2017, abgelehnt=ab_n4)
+check("N4 Gegenprobe: dieselbe Aktion zweimal in einer Quelle bleibt EIN Eintrag", len(f_n4) == 1,
+      str([x.bauteil for x in f_n4]))
+ZWEI_DEF = t("https://www.adac.de/news/rueckruf-mazda-cx-5-kraftstoffpumpe-zwei", "Mazda CX-5: Rückrufe zur Kraftstoffpumpe",
+             "Ein Rückruf für den Mazda CX-5 betrifft die Kraftstoffpumpe, deren Gehäuse undicht werden kann. Ein weiterer "
+             "Rückruf für den Mazda CX-5 betrifft die Kraftstoffpumpe wegen eines Kabelbruchs am Stecker.")
+ab_n6: list[dict] = []
+f_n6 = tr._extrahiere_fakten([ZWEI_DEF], "rueckruf", marke="Mazda", modell="CX-5", baujahr=2017, abgelehnt=ab_n6)
+check("N6 Gegenprobe: zwei verschiedene Defekte am selben Bauteil bleiben zwei Einträge", len(f_n6) == 2,
+      str([x.aussage[:40] for x in f_n6]))
+check("N5 Abschnittserkennung braucht Rückrufbezug MIT Betroffenheit: Unterzeile oder Sammelzahl sind kein Anker",
+      not tr._abschnitt_aktionen("Rückruf Mazda CX-5: Kurzschluss im Injektor. Die Injektoren können ausfallen.",
+                                 tr._bauteil_vokabular())
+      and not tr._abschnitt_aktionen("Von den beiden Rückrufen sind 61.061 Fahrzeuge betroffen. Die Injektoren können "
+                                     "ausfallen.", tr._bauteil_vokabular()))
 
 print()
 if FAILS:

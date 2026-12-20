@@ -6185,6 +6185,42 @@ def _ist_stueckzahlsatz(satz: str | None, marke: str | None = None) -> bool:
                 and _zeitraum_aussage(s) is None and not _modelljahr_satz(s))
 
 
+# KCR-25 (Live 19./20.12.2026, Mazda CX-5): der Artikel „Rückruf Mazda 3, 6 und CX-5: Diesel mit Injektor-Problem“
+# beschreibt ZWEI Aktionen in eigenen Abschnitten („Injektor falsch befestigt“: Anzugsmoment, Öl, Nachziehen;
+# „42.145 … betroffen“: Kurzschlüsse im Injektorregelkreis, Software-Update). Die Defektsätze tragen kein Rückrufwort,
+# den Rückrufbezug liefert der Zählsatz desselben Absatzes („Dieser Rückruf betrifft …“, „Der größere Teil des
+# Rückrufs …“). Angezeigt wurde nur die Schlagzeile als EINE Aktion. Ein Absatz mit singulärem Rückrufbezug und einem
+# Defektsatz mit Bauteil ist eine eigene Aktion; ihr Defektsatz ist der Aktionssatz.
+_RE_RUECKRUF_SINGULAR = re.compile(r"\br(?:ü|ue)ckruf(?:s|es|aktion)?\b(?!e)", re.IGNORECASE)
+_RE_RUECKRUF_MEHRZAHL = re.compile(r"\br(?:ü|ue)ckruf(?:e|en|aktionen)\b|\bbeide[nr]?\b|\bzwei\b", re.IGNORECASE)
+
+
+def _abschnitt_aktionen(text: str, vokabular: dict[str, str]) -> set[str]:
+    absaetze = [t.strip() for t in re.split(r"\n\s*\n", text or "") if t.strip() and not t.strip().startswith("#")]
+    aktionen: set[str] = set()
+    for absatz in absaetze:
+        saetze = _saetze(absatz, max_len=None)
+        # Anker: singulärer Rückrufbezug MIT Betroffenheit/Stückzahl („Dieser Rückruf betrifft …“) -- keine Titel- oder
+        # Unterzeile („Rückruf Mazda 3, 6 und CX-5: …“), keine Sammelangabe („Von den beiden Rückrufen …“).
+        anker = [s for s in saetze if _RE_RUECKRUF_SINGULAR.search(s) and not _RE_RUECKRUF_MEHRZAHL.search(s)
+                 and (_RE_BETROFFEN.search(s) or re.search(r"\bbetrifft\b", s, re.IGNORECASE)) and ":" not in s]
+        if not anker:
+            continue
+        defekt = [s for s in saetze if s not in anker
+                  and _RE_DEFEKT_ODER_ABHILFE.search(s)
+                  and (_rueckruf_bauteil(s) or any(m in _norm(s) for m in vokabular))
+                  and not any(w in _norm(s) for w in _RUECKRUF_WORTE)]
+        if defekt:
+            aktionen.add(defekt[0])
+    return aktionen
+
+
+def _ist_sammelzeile(satz: str | None, titel: str | None) -> bool:
+    """Unterzeile/Kopfzeile, die mit dem Titelanfang („Rückruf Mazda 3, 6 und CX-5:“) beginnt."""
+    kopf = (titel or "").split(":")[0].strip().lower()
+    return bool(kopf) and len(kopf) >= 8 and (satz or "").lstrip("# ").lower().startswith(kopf)
+
+
 def _ist_titelkopie(satz: str | None, titel: str | None) -> bool:
     """KCR-21: der Satz besteht nur aus Wörtern des Seitentitels (Markdown-Titelzeile, zweizeilige Schlagzeile)."""
     def w(t):
@@ -7116,6 +7152,47 @@ def _aktionsart(e: dict) -> str | None:
     return None
 
 
+_ABHILFE_STAEMME = ("ausgetausch", "getausch", "ersetz", "erneuer", "update", "nachgezog", "neu befestig",
+                    "werkstatt", "aufgespielt", "nachgeruest", "nachgerüst", "überprüft", "ueberprueft", "geprüft")
+_DEFEKT_STAEMME = ("bruch", "riss", "kurzschl", "brand", "feuer", "ausfall", "ausfallen", "klemm", "versag", "korros",
+                   "überhitz", "ueberhitz", "blockier", "lös", "loes", "locker", "leck")
+
+
+def _nur_abhilfe(tokens: set[str]) -> bool:
+    """KCR-25: der Satz nennt eine Abhilfe, aber keinen eigenen (weiteren) Defekt."""
+    return (any(any(st in t for st in _ABHILFE_STAEMME) for t in tokens)
+            and not any(any(st in t for st in _DEFEKT_STAEMME) for t in tokens))
+
+
+def _bauteil_kern(schluessel) -> str:
+    basis = schluessel[0] if isinstance(schluessel, tuple) else schluessel
+    return _norm(str(basis or "")).replace("rr:", "").replace(" ", "")
+
+
+_ALLERWELTS_RUECKRUF_TOKENS = frozenset({
+    "betrifft", "betroffen", "betroffenen", "fahrzeuge", "fahrzeugen", "autos", "pkw", "rueckruf", "rückruf",
+    "rueckrufs", "rückrufs", "rueckrufaktion", "rückrufaktion", "ruft", "zurueck", "zurück", "ein", "eine", "einer",
+    "zweiter", "zweite", "weiterer", "weitere", "wegen", "werden", "wird", "kann", "koennen", "können", "deren",
+    "denen", "bei", "der", "die", "das", "den", "dem", "und", "fuer", "für", "mit", "von", "zu", "insgesamt",
+    "deutschland", "werkstatt", "werkstätten", "werkstaetten"})
+
+
+def _verschiedene_rueckruf_bauteile(key, schluessel, kandidat_tokens: set[str],
+                                    bestehende_tokens: "list[set[str]]") -> bool:
+    """KCR-25: zwei Rückruf-Kandidaten DERSELBEN Quelle mit verschiedenen Bauteilschlüsseln, von denen keiner im Text
+    des anderen vorkommt (Kraftstoffleitung / Bremsleitung), und deren Überlappung NUR aus Allerweltswörtern besteht
+    („betrifft“, „Fahrzeuge“, Stückzahlen), beschreiben verschiedene Aktionen. Teilen sie inhaltliche Wörter
+    („Kraftstoffhochdruckpumpe“, „Bruch“), bleibt die bisherige Ereignisprüfung zuständig."""
+    a, b = _bauteil_kern(key), _bauteil_kern(schluessel)
+    if not a or not b or a == b or a in b or b in a:
+        return False
+    alt = {t for ts in bestehende_tokens for t in ts}
+    if any(a in t for t in kandidat_tokens) or any(b in t for t in alt):
+        return False
+    inhalt = {t for t in (kandidat_tokens & alt) if t not in _ALLERWELTS_RUECKRUF_TOKENS and not t.replace(".", "").isdigit()}
+    return len(inhalt) < _MIN_GLEICHHEIT_TOKENS
+
+
 def _rueckruf_kandidat_schluessel(kandidaten: dict, schluessel: str, url: str,
                                   kandidat_tokens: set[str],
                                   referenz: str | None) -> object:
@@ -7166,7 +7243,16 @@ def _rueckruf_kandidat_schluessel(kandidaten: dict, schluessel: str, url: str,
                 basis_blockiert = True
             continue
         bestehende_tokens = e.get("ereignis_tokens") or []
+        if _verschiedene_rueckruf_bauteile(key, schluessel, kandidat_tokens, bestehende_tokens):
+            # KCR-25: verschiedene Bauteile ohne gegenseitigen Bezug -- Allerwelts-Überlappung („betrifft“,
+            # „Fahrzeuge“) macht daraus keine gemeinsame Aktion.
+            continue
         if _gleiches_rueckruf_ereignis(kandidat_tokens, bestehende_tokens):
+            return key
+        if key == schluessel and _nur_abhilfe(kandidat_tokens):
+            # KCR-25: ein reiner Abhilfesatz zum selben Bauteil derselben Quelle („… wird in der Werkstatt ausgetauscht“)
+            # beschreibt die Abhilfe DIESER Aktion, keine zweite. Verschiedene Defekte am selben Bauteil (RC-W3) bleiben
+            # getrennt, weil ein Defektsatz kein reiner Abhilfesatz ist.
             return key
         if key == schluessel:
             hat_substanz = any(len(ts) >= _MIN_GLEICHHEIT_TOKENS for ts in bestehende_tokens)
@@ -7776,6 +7862,7 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                 continue
         artikel_passt, artikel_fenster = None, None
         bindung, rueckblicke, schlagzeile, schlagzeilen = {}, set(), None, set()
+        abschnitt_aktionen: set[str] = set()
         if kategorie == "rueckruf":
             # KCR-07 (Nachauftrag): Zeitfenster und Variantenbedingungen gelten je belegter Aktion
             # (`_aktionsbindung`), nicht für den ganzen Artikel.
@@ -7792,6 +7879,16 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                 behalten = set() if (eigene or not kopien) else {max(kopien, key=len)}
                 schlagzeilen = {schlagzeile} | (set(kopien) - behalten)
             bindung, rueckblicke = _aktionsbindung([s for s in saetze_r if s not in schlagzeilen], vokabular)
+            abschnitt_aktionen = _abschnitt_aktionen(r.get("content") or "", vokabular)
+            if len(abschnitt_aktionen) < 2:
+                abschnitt_aktionen = set()   # nur ein Artikel mit MEHREREN Aktionsabschnitten wird so gegliedert
+            if abschnitt_aktionen:
+                # KCR-25: der Artikel gliedert mehrere Aktionen in eigene Abschnitte -- Titel- und Kopfzeilen fassen sie
+                # nur zusammen und sind kein weiterer Rückruf.
+                schlagzeilen |= {s for s in saetze_r if s not in abschnitt_aktionen
+                                 and (_ist_titelkopie(s, r.get("title")) or s.strip().rstrip(".") ==
+                                      (r.get("title") or "").strip().rstrip(".")
+                                      or _ist_sammelzeile(s, r.get("title")))}
         # RC-W3 (Release-Risiko 1): die obere 300-Zeichen-Grenze von `_saetze()`
         # verwarf einen realistischen, langen Multi-Claim-Satz VOLLSTÄNDIG,
         # bevor die Claim-Segmentierung ihn überhaupt sehen konnte — nur für
@@ -7980,7 +8077,8 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                                           "grund": "einzelbericht" if _rw == "einzel" else "reichweite_unbelegt",
                                           "satz": claim[:120]})
                         continue
-                if kategorie == "rueckruf" and not any(w in n for w in _RUECKRUF_WORTE):
+                if (kategorie == "rueckruf" and not any(w in n for w in _RUECKRUF_WORTE)
+                        and not any(claim.strip() in a or a in claim for a in abschnitt_aktionen)):
                     abgelehnt.append({"url": url, "kategorie": kategorie,
                                       "grund": "no_recall_signal", "satz": claim[:120]})
                     continue
