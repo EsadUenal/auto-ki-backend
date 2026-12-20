@@ -303,6 +303,9 @@ PROVIDER_FEATURE_LIMITS: dict[str, dict[str, int]] = {
               "tavily": 0},
     "admin_image_batch": {"gemini": PROVIDER_ADMIN_IMAGE_BATCH_MAX,
                           "tavily": 0},
+    # Bild-/Spracheingabe: genau ein Auslese-Aufruf (plus Transport-Retry), nie Websuche.
+    "eingabe": {"gemini": int(os.environ.get("AUTO_KI_PROVIDER_EINGABE_GEMINI_MAX", "2")),
+                "tavily": 0},
     "unscoped": {"gemini": int(os.environ.get("AUTO_KI_PROVIDER_UNSCOPED_GEMINI_MAX", "3")),
                  "tavily": int(os.environ.get("AUTO_KI_PROVIDER_UNSCOPED_TAVILY_MAX", "3"))},
 }

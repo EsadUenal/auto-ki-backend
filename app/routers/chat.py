@@ -10,6 +10,7 @@ from app.client_ip import limit_schluessel
 from app.models import ChatRequest, ChatResponse, FehlerResponse
 from app.auth import verify_api_key
 from app.gemini_retry import KI_UEBERLASTET_NACHRICHT
+from app.eingabe_auslesen import EingabeFehler, pruefe_bild
 from app.llm import chat_stream
 from app.postprocess import postprocess_answer
 from app.usage_limit import require_chat_kontingent
@@ -29,7 +30,7 @@ def _fehler_event(teilantwort: bool) -> str:
 
 
 async def _sse_generator(message: str, verlauf: list[dict], fahrzeug_kontext: str | None = None,
-                         cost_key: str = "anonymous"):
+                         cost_key: str = "anonymous", bild: tuple[bytes, str] | None = None):
     """SSE-Stream: Textfragmente + abschließendes Meta-Event; Fehler als eigenes Ereignis."""
     full_text = []
     meta = {}
@@ -37,7 +38,7 @@ async def _sse_generator(message: str, verlauf: list[dict], fahrzeug_kontext: st
 
     try:
         async with provider_scope("chat", key=cost_key):
-            async for event in chat_stream(message, verlauf, fahrzeug_kontext=fahrzeug_kontext):
+            async for event in chat_stream(message, verlauf, fahrzeug_kontext=fahrzeug_kontext, bild=bild):
                 if event["type"] == "status":
                     data = json.dumps({"status": event["text"]}, ensure_ascii=False)
                     yield f"data: {data}\n\n"
@@ -83,6 +84,14 @@ async def _sse_generator(message: str, verlauf: list[dict], fahrzeug_kontext: st
 @limiter.limit("20/minute")
 async def chat_endpunkt(body: ChatRequest, request: Request):
     verify_api_key(request)
+    # Bild zuerst prüfen (kostenlos): ein ungültiges Bild verbraucht kein Kontingent.
+    bild = None
+    if body.bild_base64:
+        try:
+            bild = pruefe_bild(body.bild_base64)
+        except EingabeFehler as exc:
+            raise HTTPException(status_code=422,
+                                detail={"fehler": {"code": "bild_ungueltig", "nachricht": str(exc)}})
     # Monatliches Chat-Kontingent (Free 20 / Plus 100) — zaehlt VOR dem
     # LLM-Aufruf, damit eine ueberschrittene Grenze keine Modellkosten
     # mehr verursacht.
@@ -93,7 +102,7 @@ async def chat_endpunkt(body: ChatRequest, request: Request):
 
     if body.stream:
         return StreamingResponse(
-            _sse_generator(body.message, verlauf, body.fahrzeug_kontext, cost_key),
+            _sse_generator(body.message, verlauf, body.fahrzeug_kontext, cost_key, bild),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -105,7 +114,7 @@ async def chat_endpunkt(body: ChatRequest, request: Request):
     meta = {}
     fehler = False
     async with provider_scope("chat", key=cost_key):
-        async for event in chat_stream(body.message, verlauf, fahrzeug_kontext=body.fahrzeug_kontext):
+        async for event in chat_stream(body.message, verlauf, fahrzeug_kontext=body.fahrzeug_kontext, bild=bild):
             if event["type"] == "text":
                 full_text.append(event["delta"])
             elif event["type"] == "meta":
