@@ -712,6 +712,69 @@ f_l7, _ = mz21("benzin")
 check("L7 Gegenprobe Benziner: Angabe bleibt, Bauteil ist die Zündkerze, nicht „Turbo“",
       len(f_l7) == 1 and "spark" in (f_l7[0].bauteil or "").lower(), str([x.bauteil for x in f_l7]))
 
+
+# ══ M) KCR-24: Stückzahlsatz ist kein eigener Rückruf ══════════════════════════
+print("\n== M: KCR-24 Stückzahl-/Betroffenheitsangabe erzeugt keinen eigenen Rückruf ==")
+# Struktur des Live-Treffers vom 19.12.2026 (auto-motor-und-sport.de, 02.03.2017, zwei Injektor-Rückrufe ohne
+# Produktionszeitraum); Sätze PARAPHRASIERT, Link-Markup wie im Original.
+MZ_INJ_TITEL = "Rückruf Mazda 3, 6 und CX-5: Diesel mit Injektor-Problem"
+MZ_INJ = {"url": "https://www.auto-motor-und-sport.de/news/mazda-rueckruf-cx-5-3-6-diesel-injektor-kurzschluss-oelmangel/",
+          "title": MZ_INJ_TITEL, "content": "Mazda ruft drei Modelle mit Dieselmotor zurück.",
+          "raw_content": (
+              f"# {MZ_INJ_TITEL}\n\nKurzschluss im Injektor, Ölmangel im Diesel-Motor\n\n"
+              "Mazda ruft drei Modelle mit Dieselmotor zurück. Bei 3, 6 und CX-5 sind womöglich die Halterungen der "
+              "Injektoren nicht korrekt verschraubt.\n\nWegen Problemen mit den Injektoren holt Mazda die Modelle 3, 6 und "
+              "[CX-5](https://www.auto-motor-und-sport.de/marken-modelle/mazda/cx-5/1-generation/) in die Werkstätten "
+              "zurück. Von den beiden Rückrufen sind in Deutschland insgesamt 61.061 Fahrzeuge mit Dieselmotor betroffen."
+              "\n\nBei einem Teil der Fahrzeuge wurden die Injektoren mit falschem Anzugsmoment befestigt. Dieser Rückruf "
+              "betrifft in Deutschland 365 Mazda 3, 4.412 Mazda 6 und 14.139 Mazda CX-5.\n\n## 42.145 Mazda 3, 6 und CX-5 "
+              "betroffen\n\nDer größere Teil des Rückrufs betrifft 42.145 Fahrzeuge. Kurzschlüsse im Steuerkreis der "
+              "Injektoren können das Motorsteuergerät beschädigen.")}
+
+
+def mz_inj():
+    treffer, _ = tr._mit_originaltext([dict(MZ_INJ)])
+    ab: list[dict] = []
+    f = tr._extrahiere_fakten(treffer, "rueckruf", marke="Mazda", modell="CX-5", baujahr=2017, abgelehnt=ab,
+                              fuel_ziel="diesel", motor="2.2 SKYACTIV-D 150 PS, Frontantrieb", leistung_ps=150)
+    return f, {a.get("grund") for a in ab}
+
+
+f_m, g_m = mz_inj()
+check("M1 kein Eintrag „Dieselmotor“ aus „61.061 Fahrzeuge mit Dieselmotor betroffen“",
+      not any("diesel" in (x.bauteil or "").lower() and "injektor" not in (x.bauteil or "").lower() for x in f_m),
+      str([x.bauteil for x in f_m]))
+check("M2 Grund: rueckruf_stueckzahl_ohne_aktion", "rueckruf_stueckzahl_ohne_aktion" in g_m, str(g_m))
+check("M3 der Injektor-Hinweis bleibt erhalten (genau einer, Betroffenheit offen)",
+      len(f_m) == 1 and "injektor" in (f_m[0].bauteil or "").lower() and f_m[0].applicability != "confirmed_by_vin",
+      str([(x.bauteil, x.applicability) for x in f_m]))
+check("M4 Stückzahlerkennung: Zählsatz ja; Satz mit Defekt, Jahreszahlen oder Leistung nein",
+      tr._ist_stueckzahlsatz("Von den beiden Rückrufen sind in Deutschland insgesamt 61.061 Fahrzeuge mit Dieselmotor betroffen.")
+      and tr._ist_stueckzahlsatz("Dieser Rückruf betrifft in Deutschland 365 Mazda 3 und 14.139 Mazda CX-5.", "Mazda")
+      and not tr._ist_stueckzahlsatz("Referenzcode 12345R: betroffen sind 4.000 Fahrzeuge.")
+      and not tr._ist_stueckzahlsatz("Betroffen sind 5.000 Fahrzeuge, bei denen die Kraftstoffleitung undicht werden kann.")
+      and not tr._ist_stueckzahlsatz("Betroffen sind Fahrzeuge der Baujahre 2020 bis 2022.")
+      and not tr._ist_stueckzahlsatz("Der Rückruf betrifft Fahrzeuge mit 150 PS."))
+# SYNTHETISCH: zwei verschiedene Aktionen mit Stückzahl, Defekt und eigener Kennung bleiben getrennt
+_ZWEI = ("Ein Rückruf für den Mazda CX-5 betrifft 5.000 Fahrzeuge, bei denen die Kraftstoffleitung undicht werden kann"
+         "{k1}. Ein zweiter Rückruf für den Mazda CX-5 betrifft 3.000 Fahrzeuge wegen einer defekten Bremsleitung{k2}.")
+
+
+def zwei_aktionen(k1="", k2=""):
+    ab: list[dict] = []
+    return tr._extrahiere_fakten([t("https://www.adac.de/news/rueckruf-mazda-cx-5-zwei-aktionen", "Mazda CX-5: zwei Rückrufe",
+                                    _ZWEI.format(k1=k1, k2=k2))], "rueckruf", marke="Mazda", modell="CX-5",
+                                 baujahr=2017, abgelehnt=ab)
+
+
+f_m5 = zwei_aktionen(", Referenzcode 11111R", ", Referenzcode 22222R")
+check("M5 Gegenprobe: zwei Aktionen mit Stückzahl, Defekt und Kennung bleiben zwei Einträge", len(f_m5) == 2,
+      str([x.bauteil for x in f_m5]))
+# Bekannte, vorbestehende Grenze (auf 82c843b identisch): ohne Kennung werden zwei Aktionen derselben Quelle gebündelt.
+f_m6 = zwei_aktionen()
+check("M6 ohne Kennung: unverändert gegenüber der Basis (ein gebündelter Eintrag, kein Verlust)", len(f_m6) == 1,
+      str([x.bauteil for x in f_m6]))
+
 print()
 if FAILS:
     print(f"EXIT 1 — {len(FAILS)} FAIL: {FAILS}")

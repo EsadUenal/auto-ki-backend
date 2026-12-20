@@ -6157,6 +6157,34 @@ def _schlagzeile_zur_aktion(titel: str | None, saetze: list[str], vokabular: dic
     return None if weitere_bauteile else zeile
 
 
+# KCR-24 (Live 19.12.2026, Mazda CX-5 Diesel): „Von den beiden Rückrufen sind in Deutschland insgesamt 61.061 Fahrzeuge mit
+# Dieselmotor betroffen.“ wurde ein eigener Web-Rückruf mit Bauteil „Dieselmotor“ -- neben dem Injektor-Hinweis
+# desselben Artikels. Ein Satz, der nur zählt (Stückzahl + Betroffenheit) und weder Defekt noch Abhilfe nennt,
+# beschreibt keine Aktion. Er bleibt Geltungs-/Scope-Satz, erzeugt aber keinen Eintrag. Sätze MIT Defekt-/Abhilfewort
+# (verschiedene Aktionen) sind nicht betroffen.
+_RE_STUECKZAHL = re.compile(
+    r"(?<![\w.,])(?:\d{1,3}(?:\.\d{3})+|\d{2,6})(?![\w.,])\s+(?:[\wäöüß-]+\s+){0,2}?"
+    r"(?:fahrzeuge|autos|pkw|wagen|exemplare|einheiten|modelle|kunden|halter)\b", re.IGNORECASE)
+_RE_DEFEKT_ODER_ABHILFE = re.compile(
+    r"defekt|fehler|kurzschl|gefahr|bruch|brech|undicht|leck|ausfall|ausfall|riss|korrosion|rost|brand|feuer|"
+    r"überhitz|ueberhitz|mangel|mängel|maengel|problem|beschädig|beschaedig|gelöst|geloest|locker|lös|tausch|ersetz|"
+    r"erneuer|update|software|prüf|pruef|repar|verschraub|befestig|anzugsmoment|nachgezogen|nachzieh|blockier|"
+    r"versag|klemm|verletz|unfall|austritt|tritt aus|fehlerhaft|mangelhaft",
+    re.IGNORECASE)
+
+
+def _ist_stueckzahlsatz(satz: str | None, marke: str | None = None) -> bool:
+    s = satz or ""
+    zaehlt = bool(_RE_STUECKZAHL.search(s))
+    if not zaehlt and marke:
+        # „365 Mazda 3, 4.412 Mazda 6“: Stückzahl direkt vor dem Markennamen
+        zaehlt = bool(re.search(r"(?<![\w.,])(?:\d{1,3}(?:\.\d{3})+|\d{2,6})(?![\w.,])\s+" + re.escape(marke) + r"\b",
+                                s, re.IGNORECASE))
+    return bool(zaehlt and (_RE_BETROFFEN.search(s) or re.search(r"r(?:ü|ue)ckruf", s, re.I))
+                and not _RE_DEFEKT_ODER_ABHILFE.search(s) and not _rueckruf_referenz(s)
+                and _zeitraum_aussage(s) is None and not _modelljahr_satz(s))
+
+
 def _ist_titelkopie(satz: str | None, titel: str | None) -> bool:
     """KCR-21: der Satz besteht nur aus Wörtern des Seitentitels (Markdown-Titelzeile, zweizeilige Schlagzeile)."""
     def w(t):
@@ -7661,6 +7689,7 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
     # Rückrufdatensatz-Aussage -> Rohfelder DIESES Datensatzes (für den strukturierten Abgleich).
     datensatz_von_aussage: dict[str, dict] = {}
     kandidaten: dict[str, dict] = {}
+    stueckzahl_saetze: dict[str, list[str]] = {}   # KCR-24: je Quelle, nur als möglicher Zielbezug
     abgelehnt = abgelehnt if abgelehnt is not None else []
 
     # RC-W1 (Release-Hardening, Cross-Source-Review): welche Rückruf-Bauteil-
@@ -8003,6 +8032,13 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
                 grund_satz = None
                 gebunden: list[str] = []
                 if kategorie == "rueckruf":
+                    if _ist_stueckzahlsatz(claim, marke):
+                        # KCR-24: reine Stückzahl-/Betroffenheitsangabe -- kein eigener Rückruf; sie bleibt für die
+                        # Aktion desselben Artikels als möglicher Zielbezug erhalten (Substanzprüfung unten).
+                        stueckzahl_saetze.setdefault(_url_schluessel(url), []).append(claim)
+                        abgelehnt.append({"url": url, "kategorie": kategorie,
+                                          "grund": "rueckruf_stueckzahl_ohne_aktion", "satz": claim[:120]})
+                        continue
                     if claim == schlagzeile or claim in schlagzeilen:
                         abgelehnt.append({"url": url, "kategorie": kategorie,
                                           "grund": "rueckruf_schlagzeile_zur_aktion", "satz": claim[:120]})
@@ -8226,7 +8262,9 @@ def _extrahiere_fakten(treffer: list[dict], kategorie: str, *,
             # Fahrzeuge betroffen“ galt als Scope-Information und hob die Substanzprüfung der reinen Schlagzeile auf. Ein
             # Betroffenheitssatz trägt nur dann Geltung für DIESES Fahrzeug, wenn er das Zielmodell, einen Zeitraum oder
             # ein Variantenmerkmal nennt (`_scope_mit_zielbezug`); sonst entscheidet die Substanz der Aussage selbst.
+            _zahl_saetze = [z for r_ in e["treffer"] for z in stueckzahl_saetze.get(_url_schluessel(r_.get("url") or ""), [])]
             if (e["passt"] is not True and not (scope_text and _scope_mit_zielbezug(scope_saetze, modell))
+                    and not (_zahl_saetze and _scope_mit_zielbezug(_zahl_saetze, modell))
                     and not _ist_substanziell(e["aussage"], marke, modell, e["bauteil"])):
                 quelle_url = e["treffer"][0].get("url") if e["treffer"] else None
                 abgelehnt.append({"url": quelle_url, "kategorie": kategorie,
