@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import shutil
 import sqlite3
 from datetime import date
@@ -72,72 +74,131 @@ def _ensure_db_migrated() -> None:
 
 _BACKUP_KEEP = 10  # Anzahl datierter Backups, die behalten werden
 
+# Nur regulaere, datierte Sicherungen nehmen an der Rotation teil. Manuell
+# angelegte Dateien wie "auto_ki_backup_pre_<anlass>_...db" passen zwar auf
+# das Glob-Muster, sind aber keine Rotationskopien: sie wuerden sonst dauerhaft
+# einen der _BACKUP_KEEP Plaetze belegen.
+_BACKUP_NAME_RE = re.compile(r"^auto_ki_backup_\d{4}-\d{2}-\d{2}_\d{4}\.db$")
+# Reserve ueber der reinen Datenbankgroesse (SQLite-Journal, Dateisystem).
+_BACKUP_PLATZ_RESERVE = 1.10
+_BACKUP_PLATZ_MIN_BYTES = 1024 * 1024
+
+
+def _gueltige_rotationskopien(verzeichnis: Path) -> list[Path]:
+    """Regulaere Sicherungen mit Inhalt, aelteste zuerst.
+
+    Leere Dateien (Reste frueherer Fehlschlaege) zaehlen NICHT als Sicherung:
+    sonst verdraengen sie bei der naechsten erfolgreichen Sicherung gueltige
+    Kopien aus der Rotation. Sie werden hier auch nicht geloescht; ihre
+    Bereinigung ist eine eigene, bewusste Entscheidung.
+    """
+    return sorted(
+        p for p in verzeichnis.glob("auto_ki_backup_*.db")
+        if _BACKUP_NAME_RE.match(p.name) and p.is_file() and p.stat().st_size > 0
+    )
+
+
+def _platz_fuer_backup(quelle: Path, ziel_verzeichnis: Path) -> tuple[bool, int, int]:
+    """(reicht, benoetigt, frei) in Bytes fuer eine Kopie von quelle."""
+    groesse = quelle.stat().st_size
+    wal = quelle.with_name(quelle.name + "-wal")
+    if wal.exists():
+        groesse += wal.stat().st_size
+    benoetigt = int(groesse * _BACKUP_PLATZ_RESERVE) + _BACKUP_PLATZ_MIN_BYTES
+    frei = shutil.disk_usage(ziel_verzeichnis).free
+    return frei >= benoetigt, benoetigt, frei
+
 
 def _backup_sqlite() -> None:
     """
-    Erstellt eine datierte Sicherungskopie in DB_BACKUP_DIR (OneDrive):
+    Erstellt eine datierte Sicherungskopie in DB_BACKUP_DIR:
       auto_ki_backup_YYYY-MM-DD_HHMM.db
 
-    Gleicher Zeitstempel innerhalb einer Minute → vorhandene Datei wird
-    überschrieben (gewolltes Verhalten bei schnellen Mehrfach-Saves).
-    Nach dem Schreiben werden ältere Dateien gelöscht, sodass nur die
-    letzten _BACKUP_KEEP Versionen erhalten bleiben.
+    Ablauf (SEC-06):
+      1. Vorab pruefen, ob genug Speicher frei ist. Sonst wird gar keine Datei
+         angelegt (frueher blieb bei "database or disk is full" ein leerer oder
+         unvollstaendiger Rest liegen).
+      2. Konsistente Kopie via sqlite3.Connection.backup() in eine Teildatei
+         "<name>.part", die nicht auf das Muster auto_ki_backup_*.db passt.
+      3. PRAGMA integrity_check auf der Teildatei.
+      4. Erst danach atomar per os.replace() unter den endgueltigen Namen.
+      5. Rotation ueber gueltige, regulaere Sicherungen (siehe
+         _gueltige_rotationskopien); es bleiben die letzten _BACKUP_KEEP.
 
-    Nach dem Schreiben wird die neue Datei per PRAGMA integrity_check
-    geprüft (gleiches Muster wie migrate_db.py/_ensure_db_migrated) —
-    ohne diese Prüfung könnte ein durch einen I/O-Fehler beschädigtes
-    Backup unbemerkt als "neuestes Backup" stehen bleiben und würde erst
-    im echten Notfall beim Restore-Versuch auffallen. Ein korruptes
-    Backup wird sofort gelöscht statt in der Rotation zu verbleiben.
-
-    Fehler werden nur geloggt, nie weitergeworfen.
+    Bei jedem Fehler werden alle Verbindungen geschlossen und die Teildatei
+    entfernt; eine bereits vorhandene gueltige Sicherung wird nie angetastet.
+    Fehler werden geloggt (ERROR), nie weitergeworfen.
     """
+    from datetime import datetime
+
+    teil: Path | None = None
     try:
-        from datetime import datetime
         DB_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
-        ts = datetime.now().strftime("%Y-%m-%d_%H%M")
-        dst_path = DB_BACKUP_DIR / f"auto_ki_backup_{ts}.db"
-
-        src = sqlite3.connect(DB_PATH)
-        src.execute("PRAGMA busy_timeout=5000")  # siehe Begründung in save_fahrzeug()
-        dst = sqlite3.connect(dst_path)
-        src.backup(dst)
-        dst.close()
-        src.close()
-
-        # Bei schwerer Beschädigung wirft PRAGMA integrity_check selbst eine
-        # sqlite3.DatabaseError (nicht nur ein "not ok"-Ergebnis) — beides
-        # zählt hier als korrupt, sonst würde eine so beschädigte Datei NICHT
-        # gelöscht (die Exception würde sonst nur von der äußeren try/except
-        # aufgefangen, ohne dass die kaputte Datei entfernt wird).
-        try:
-            check_conn = sqlite3.connect(dst_path)
-            integrity = check_conn.execute("PRAGMA integrity_check").fetchone()[0]
-            check_conn.close()
-        except sqlite3.DatabaseError as exc:
-            integrity = f"integrity_check fehlgeschlagen: {exc}"
-
-        if integrity != "ok":
-            dst_path.unlink(missing_ok=True)
+        reicht, benoetigt, frei = _platz_fuer_backup(DB_PATH, DB_BACKUP_DIR)
+        if not reicht:
             log.error(
-                "SQLite-Backup %s war korrupt (integrity_check=%r) — gelöscht, "
-                "NICHT in die Rotation aufgenommen. Live-DB in DB_PATH ist davon "
-                "unberührt.", dst_path.name, integrity,
+                "SQLite-Backup uebersprungen: zu wenig Speicher in %s "
+                "(frei %d KB, benoetigt mind. %d KB). Daten in DB_PATH sicher.",
+                DB_BACKUP_DIR, frei // 1024, benoetigt // 1024,
             )
             return
 
+        ts = datetime.now().strftime("%Y-%m-%d_%H%M")
+        dst_path = DB_BACKUP_DIR / f"auto_ki_backup_{ts}.db"
+        teil = DB_BACKUP_DIR / f"auto_ki_backup_{ts}.db.part"
+        teil.unlink(missing_ok=True)
+
+        src = sqlite3.connect(DB_PATH)
+        try:
+            src.execute("PRAGMA busy_timeout=5000")  # siehe Begruendung in save_fahrzeug()
+            dst = sqlite3.connect(teil)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+
+        # Bei schwerer Beschaedigung wirft PRAGMA integrity_check selbst eine
+        # sqlite3.DatabaseError (nicht nur ein "not ok"-Ergebnis) - beides
+        # zaehlt als korrupt.
+        try:
+            check_conn = sqlite3.connect(teil)
+            try:
+                integrity = check_conn.execute("PRAGMA integrity_check").fetchone()[0]
+            finally:
+                check_conn.close()
+        except sqlite3.DatabaseError as exc:
+            integrity = f"integrity_check fehlgeschlagen: {exc}"
+
+        if integrity != "ok" or teil.stat().st_size <= 0:
+            log.error(
+                "SQLite-Backup %s war korrupt oder leer (integrity_check=%r) - "
+                "verworfen, NICHT in die Rotation aufgenommen. Live-DB in DB_PATH "
+                "ist davon unberuehrt.", dst_path.name, integrity,
+            )
+            return
+
+        os.replace(teil, dst_path)
+        teil = None
         sz = dst_path.stat().st_size
         log.info("SQLite-Backup erstellt: %s (%d KB, integrity=ok)", dst_path.name, sz // 1024)
 
-        # Rotation: nur letzte _BACKUP_KEEP Dateien behalten
-        all_backups = sorted(DB_BACKUP_DIR.glob("auto_ki_backup_*.db"))
-        for old in all_backups[:-_BACKUP_KEEP]:
+        # Rotation: nur gueltige regulaere Sicherungen zaehlen.
+        for old in _gueltige_rotationskopien(DB_BACKUP_DIR)[:-_BACKUP_KEEP]:
             old.unlink(missing_ok=True)
             log.info("Altes Backup gelöscht: %s", old.name)
 
     except Exception as exc:
-        log.warning("SQLite-Backup fehlgeschlagen (Daten in DB_PATH sicher): %s", exc)
+        log.error("SQLite-Backup fehlgeschlagen (Daten in DB_PATH sicher): %s", exc)
+    finally:
+        if teil is not None:
+            try:
+                teil.unlink(missing_ok=True)
+                teil.with_name(teil.name + "-journal").unlink(missing_ok=True)
+            except OSError as exc:  # z. B. Datei unter Windows noch gesperrt
+                log.error("Unvollstaendige Backup-Teildatei %s nicht entfernt: %s", teil.name, exc)
 
 
 def backup_sqlite_now() -> None:
