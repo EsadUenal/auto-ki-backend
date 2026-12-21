@@ -17,7 +17,7 @@ nicht behauptet, sondern **live gemessen** (siehe Abschnitt 8).
 |---|---|
 | Backend | Railway-Projekt `successful-prosperity`, Service **`auto-ki-backend`**, Region `europe-west4-drams3a`, Volume `auto-ki-backend-volume` → `/data`, Port 8080 |
 | Frontend | Railway-Projekt `delightful-prosperity`, Services **`auto-ki-web`** (→ `getenfal.de`) und **`auto-ki-app`** (→ `app.getenfal.de`), gleicher Build, Region `europe-west4-drams3a`, Port 8080 |
-| Railway-Plan | „HOBBY", laut API-Limits: **1 Custom Domain pro Service**, **Volume max. 500 MB**, **Volume-Backups: 0** (nicht verfügbar), Logs 7 Tage, 1 GB RAM / 2 vCPU pro Container, 2 Projekte |
+| Railway-Plan | „HOBBY", laut API-Limits: **1 Custom Domain pro Service**, **Volume max. 500 MB** (Stand 2026-09-15; am 2026-12-21 meldet die API `maxSizeMB = 5000`, Volume seitdem 5000 MB, siehe `.railway/README.md`), **Volume-Backups: 0** (nicht verfügbar), Logs 7 Tage, 1 GB RAM / 2 vCPU pro Container, 2 Projekte |
 | Modus | `AUTO_KI_ENV` **nicht** in Railway gesetzt → Image-Default `production` (Startprüfung aktiv, `/docs` 404) |
 | Client-IP | `AUTO_KI_CLIENT_IP_HEADER=x-real-ip`, `AUTO_KI_TRUSTED_PROXY_HOPS=1` (gemessen, siehe 8) |
 | Stripe | Testmodus; genau ein Test-Webhook-Endpoint auf `/api/v1/payments/webhook` |
@@ -112,7 +112,8 @@ ein Prozess, eine Replica. Keine PostgreSQL-Migration. Grenze: Railway erlaubt
 1. Railway-Konto + Plan. Die Doku nennt für Hobby 2 Custom Domains pro
    Service; **das Konto meldet per API aber 1** (Abschnitt 0). Deshalb bedient
    ein zweiter, identischer Frontend-Service `auto-ki-app` die App-Domain.
-   Volume max. 500 MB (belegt: ~0,1 GB), Volume-Backups im Plan nicht enthalten.
+   Volume max. 500 MB (belegt: ~0,1 GB; Stand 2026-09-15), Volume-Backups im Plan nicht enthalten.
+   Seit 2026-12-21: Plan-Limit 5000 MB, Volume per IaC auf 5000 MB erweitert (`.railway/README.md`).
 2. Railway mit GitHub verbinden (Zugriff auf `EsadUenal/auto-ki-backend` und
    `EsadUenal/auto-ki-web`).
 3. DNS-Entscheidung für die Hauptdomain treffen (Abschnitt 6).

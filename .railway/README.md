@@ -22,10 +22,23 @@ SDK `railway@3.20.1` NICHT im Repo installieren, sondern in einem eigenen Arbeit
 ## Ressourcen und Ownership
 
 - Backend (`partial = "auto-ki-backend"`): Dienst `auto-ki-backend` UND Volume `auto-ki-backend-volume`
-  (Mount `/data`, 500 MB, Region europe-west4-drams3a). Das Volume muss dauerhaft in der Datei stehen und mit
+  (Mount `/data`, 5000 MB, Region europe-west4-drams3a; am 2026-12-21 von 500 auf 5000 MB erweitert, Hobby-Plan-Maximum laut Plan-Limit `maxSizeMB`). Das Volume muss dauerhaft in der Datei stehen und mit
   unveraenderter Identitaet, Groesse, Region und Mount gefuehrt werden. Ohne den Eintrag plante IaC das Abhaengen
   des Mounts. Entfernen aus der Datei kann zum Abhaengen/Loeschen fuehren.
 - Frontend (`partial = "auto-ki-web"`): Dienste `auto-ki-app` und `auto-ki-web` (gleiches Repo, zwei Domains).
+
+## Volume-Groesse (Stand 2026-12-21)
+
+- `sizeMB: 5000` entspricht dem Maximum des aktiven Hobby-Plans (Plan-Limit `volumes.maxSizeMB = 5000`,
+  gelesen ueber die Railway-API). 5120 waere ueber dem Limit.
+- Erweitert am 2026-12-21 per `config plan`/`config apply` mit genau einer Aenderung
+  (`Resize volume auto-ki-backend-volume from 500MB to 5000MB`, 0 add, 0 destroy). Volume-ID, Mount `/data`,
+  Region und Dienstzuordnung blieben gleich. Das Apply loeste ein Deployment desselben Quellstands aus
+  (Neustart, wenige Sekunden nicht erreichbar).
+- Verkleinern unterstuetzt Railway nicht. Eine Datei mit kleinerem `sizeMB` plant IaC als destruktiv: Stopp-Punkt,
+  niemals mit `--confirm-destructive` anwenden.
+- Abrechnung laut Railway-Doku nach tatsaechlich belegtem Speicher (0,15 USD/GB/Monat), nicht nach der
+  bereitgestellten Groesse.
 
 ## Bekannte Grenzen
 
