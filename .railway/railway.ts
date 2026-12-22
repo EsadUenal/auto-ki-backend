@@ -5,7 +5,7 @@ import { defineRailway, github, project, service, volume } from "railway/iac";
 export const partial = "auto-ki-backend";
 export default defineRailway(() => {
   // Bestehendes Volume (Mount /data, DB und Backups). Muss hier stehen, sonst plant IaC das Abhaengen.
-  const data = volume("auto-ki-backend-volume", { sizeMB: 500, region: "europe-west4-drams3a" });
+  const data = volume("auto-ki-backend-volume", { sizeMB: 5000, region: "europe-west4-drams3a" });
   const autoKiBackend = service("auto-ki-backend", {
     source: github("EsadUenal/auto-ki-backend", { branch: "master", checkSuites: false }),
     build: { buildEnvironment: "V3", builder: "DOCKERFILE", dockerfilePath: "Dockerfile" },
