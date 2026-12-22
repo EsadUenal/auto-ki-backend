@@ -336,6 +336,9 @@ CHAT_MAX_KONTEXT_FAHRZEUGE = int(os.environ.get("AUTO_KI_CHAT_MAX_KONTEXT_FAHRZE
 # bestaetigter E-Mail. Bezahlte Leistungen bleiben unberuehrt.
 EMAIL_VERIFIKATION_AKTIV = os.environ.get("AUTO_KI_EMAIL_VERIFIKATION", "1").strip() not in ("0", "false", "no")
 EMAIL_VERIFIKATION_GUELTIG_STUNDEN = int(os.environ.get("AUTO_KI_EMAIL_VERIFIKATION_STUNDEN", "48"))
+# Passwort zuruecksetzen (R-05): Link-Gueltigkeit und hoechstens so viele Mails je Konto und Stunde.
+PASSWORT_RESET_GUELTIG_MINUTEN = int(os.environ.get("AUTO_KI_PASSWORT_RESET_MINUTEN", "60"))
+PASSWORT_RESET_MAX_PRO_STUNDE = int(os.environ.get("AUTO_KI_PASSWORT_RESET_MAX_PRO_STUNDE", "3"))
 
 # ---------------------------------------------------------------------------
 # API-Dokumentation (P2-2)

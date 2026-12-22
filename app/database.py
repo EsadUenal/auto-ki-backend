@@ -97,6 +97,17 @@ CREATE TABLE IF NOT EXISTS email_verifikation (
 );
 CREATE INDEX IF NOT EXISTS idx_email_verifikation_user ON email_verifikation(user_id);
 
+-- Passwort zuruecksetzen (R-05): gleiche Bauart wie email_verifikation. Gespeichert wird
+-- nur der SHA-256-Hash des Einmal-Tokens; kurze Gueltigkeit, genau einmal einloesbar.
+CREATE TABLE IF NOT EXISTS passwort_reset (
+    token_hash   TEXT    PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    erstellt_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+    laeuft_ab_at DATETIME NOT NULL,
+    eingeloest_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_passwort_reset_user ON passwort_reset(user_id);
+
 -- Closed-Beta-Einladungen (Schritt 10). Gleiche Bauart wie email_verifikation:
 -- gespeichert wird NUR der SHA-256-Hash des Tokens — wer die Datenbank liest,
 -- haelt damit keinen nutzbaren Einladungslink in der Hand.
