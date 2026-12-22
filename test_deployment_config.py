@@ -7,7 +7,7 @@ Regressionstests Deployment-Infrastruktur (Railway-Produktion).
   D-4  /health: 200 gesund, 503 ohne Datenbank, keine internen Details.
   D-5  Chroma-Bootstrap: frisches Volume wird aufgebaut, bestehender Index nie.
   D-6  Stripe-Webhook: ungueltige Signatur ist im Log sichtbar.
-  D-7  Image-/Plattform-Konfiguration (Dockerfile, Entrypoint, railway.json).
+  D-7  Image-/Plattform-Konfiguration (Dockerfile, Entrypoint, IaC .railway/railway.ts).
   D-8  Client-IP nach Railway-Doku (X-Real-IP) + Spoofing-Gegenprobe.
 
 Kein Netzwerk, kein SMTP-Server, keine Provider: alles gemockt.
@@ -410,7 +410,12 @@ finally:
 docker = open(os.path.join(_HIER, "Dockerfile"), encoding="utf-8").read()
 entry_roh = open(os.path.join(_HIER, "docker-entrypoint.sh"), "rb").read()
 entry = entry_roh.decode("utf-8")
-rj = json.load(open(os.path.join(_HIER, "railway.json"), encoding="utf-8"))
+# Seit der IaC-Migration (30.11.2026) steht die Plattformkonfiguration in .railway/railway.ts;
+# railway.json wurde bewusst entfernt. Gleiche Aussagen, neue Quelle.
+import re  # noqa: E402
+iac = open(os.path.join(_HIER, ".railway", "railway.ts"), encoding="utf-8").read()
+_drain = re.search(r"drainingSeconds:\s*(\d+)", iac)
+_replicas = re.search(r"replicas:\s*\{([^}]*)\}", iac)
 dign = open(os.path.join(_HIER, ".dockerignore"), encoding="utf-8").read().split()
 gattr = open(os.path.join(_HIER, ".gitattributes"), encoding="utf-8").read()
 
@@ -428,10 +433,14 @@ check("D-7: Embedding-Modell im Image vorgeladen", "DefaultEmbeddingFunction" in
 check("D-7: AUTO_KI_ENV=production + /data-Pfade im Image",
       all(x in docker for x in ("AUTO_KI_ENV=production", "AUTO_KI_DB_PATH=/data/auto_ki.db",
                                 "AUTO_KI_CHROMA_PATH=/data/chroma", "AUTO_KI_DB_BACKUP_DIR=/data/backups")))
-check("D-7: railway.json Healthcheck /health", rj["deploy"]["healthcheckPath"] == "/health")
+check("D-7: IaC Healthcheck /health", 'healthcheck: "/health"' in iac)
 check("D-7: drainingSeconds deckt das Gemini-Gesamtbudget ab",
-      rj["deploy"].get("drainingSeconds", 0) >= config.GEMINI_TOTAL_TIMEOUT_SECONDS, str(rj["deploy"]))
-check("D-7: eine Replica (Volumes erlauben keine Replicas)", rj["deploy"].get("numReplicas", 1) == 1)
+      bool(_drain) and int(_drain.group(1)) >= config.GEMINI_TOTAL_TIMEOUT_SECONDS, _drain.group(0) if _drain else "fehlt")
+check("D-7: eine Replica (Volumes erlauben keine Replicas)",
+      bool(_replicas) and [int(x) for x in re.findall(r":\s*(\d+)", _replicas.group(1))] == [1])
+check("D-7: Volume 5000 MB an /data (INF-01, nie verkleinern)",
+      'volume("auto-ki-backend-volume", { sizeMB: 5000' in iac and 'volumeMounts: { "/data": data }' in iac)
+check("D-7: railway.json bleibt entfernt (IaC ist alleinige Quelle)", not os.path.exists(os.path.join(_HIER, "railway.json")))
 for muster in (".env", ".env.*", "*.db", "wiederherstellungspasswort.txt", "diagnose_runs/", "test_*.py"):
     check(f"D-7: .dockerignore schliesst {muster} aus", muster in dign)
 check("D-7: .dockerignore laesst db/-Seed im Image", "db/" not in dign)
