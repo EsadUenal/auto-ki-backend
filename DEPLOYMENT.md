@@ -499,11 +499,12 @@ Offsite-Ersatz.
 letzten 30. Kein Backend-Code, keine Secrets im Skript. Voraussetzungen:
 Railway-CLI angemeldet + SSH-Schlüssel bei Railway registriert (beides auf dem
 PC vorhanden). Automatik: Windows-Aufgabe **„ENFAL Offsite-Backup"**, täglich
-21:15, nur bei angemeldetem Benutzer, verpasste Läufe werden nachgeholt
+20:15, nur bei angemeldetem Benutzer, verpasste Läufe werden nachgeholt
 (`StartWhenAvailable`); im Aufgaben-Kontext erfolgreich getestet (Download,
-Größe, `integrity_check`). Das Skript nutzt `%USERPROFILE%\.enfal\bin\railway.exe`
-(Kopie der offiziellen CLI-Binärdatei): die npm-Installation unter AppData war in
-der Aufgaben-Umgebung nicht sichtbar. Grenzen: läuft nur, wenn der PC an ist; die Kopien enthalten personenbezogene
+Größe, `integrity_check`). Das Skript nimmt die erste startbare offizielle CLI aus
+`%APPDATA%\npm\node_modules\@railway\cli\bin\railway.exe` oder
+`%USERPROFILE%\.enfal\bin\railway.exe` (SEC-06; Log nennt den verwendeten Pfad). Die Aufgabe
+läuft aus dem festen Checkout `_aufgabe_offsite_backup` (nicht löschen). Grenzen: läuft nur, wenn der PC an ist; die Kopien enthalten personenbezogene
 Daten und liegen unverschlüsselt auf dem PC — vor dem öffentlichen Launch eine
 zweite, verschlüsselte Ablage außerhalb des PCs festlegen.
 
