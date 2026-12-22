@@ -244,6 +244,66 @@ alt_geloescht_gueltig = [n for n in alt_bestand[:-10] if n.startswith("auto_ki_b
 pruefe(len(alt_geloescht_gueltig) == 12, "T6 Referenz: alte Regel haette alle 12 gueltigen geloescht",
        str(len(alt_geloescht_gueltig)))
 
+# --- T7 Atomare Erstellung: endgueltiger Name erst nach bestandener Pruefung -------
+ordner_leeren()
+gesehen: dict[str, object] = {}
+
+
+class _CheckBeobachter(_Wrapper):
+    def execute(self, sql, *a, **k):
+        if "integrity_check" in sql:
+            gesehen["regulaere_vorher"] = sorted(p.name for p in BDIR.glob("auto_ki_backup_*.db"))
+            gesehen["teil_vorher"] = sorted(p.name for p in BDIR.glob("*.part"))
+        return self._c.execute(sql, *a, **k)
+
+
+db_writer.sqlite3 = sqlite_shim(
+    lambda p, *a, **k: _CheckBeobachter(sqlite3.connect(p, *a, **k)) if str(p).endswith(".part")
+    and Path(p).exists() and Path(p).stat().st_size > 0 else sqlite3.connect(p, *a, **k))
+try:
+    db_writer._backup_sqlite()
+finally:
+    db_writer.sqlite3 = echt
+gc.collect()
+pruefe(gesehen.get("regulaere_vorher") == [] and len(gesehen.get("teil_vorher", [])) == 1,
+       "T7 Atomar: waehrend der Pruefung existiert nur die Teildatei, kein endgueltiger Name", str(gesehen))
+fertig = sorted(BDIR.glob("auto_ki_backup_*.db"))
+pruefe(len(fertig) == 1 and gueltige_kopie(fertig[0]) and not list(BDIR.glob("*.part*")),
+       "T7 Atomar: danach genau eine gueltige Sicherung, keine Teildatei")
+
+# --- T8 Namenskollision im Erfolgsfall: vollstaendiger Ersatz derselben Minute ----
+ordner_leeren()
+ts8 = datetime.now().strftime("%Y-%m-%d_%H%M")
+gleich = BDIR / f"auto_ki_backup_{ts8}.db"
+alt = sqlite3.connect(gleich)
+alt.execute("CREATE TABLE users(id INTEGER PRIMARY KEY, x TEXT)")
+alt.execute("INSERT INTO users(x) VALUES ('alt')")
+alt.commit()
+alt.close()
+db_writer._backup_sqlite()
+gc.collect()
+if datetime.now().strftime("%Y-%m-%d_%H%M") == ts8:
+    c8 = sqlite3.connect(f"file:{gleich.as_posix()}?mode=ro", uri=True)
+    anzahl = c8.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    c8.close()
+    pruefe(anzahl == 3000 and gueltige_kopie(gleich), "T8 Kollision: gleichnamige Datei vollstaendig durch neue Sicherung ersetzt", str(anzahl))
+else:
+    print("[OK]   T8 Kollision: Minutenwechsel waehrend des Tests, Fall nicht auswertbar (kein Fehler)")
+pruefe(not list(BDIR.glob("*.part*")), "T8 Kollision: keine Teildatei uebrig")
+
+# --- T9 Knapper Speicher: Grenze genau an der Schwelle ---------------------------
+ordner_leeren()
+_, benoetigt, _ = db_writer._platz_fuer_backup(LIVE, BDIR)
+for frei_wert, erwartet, name in ((benoetigt, 1, "genau ausreichend -> Sicherung"), (benoetigt - 1, 0, "1 Byte zu wenig -> keine Datei")):
+    ordner_leeren()
+    db_writer.shutil.disk_usage = lambda pfad, f=frei_wert: types.SimpleNamespace(total=10**12, used=0, free=f)
+    try:
+        db_writer._backup_sqlite()
+    finally:
+        db_writer.shutil.disk_usage = echt_du
+    gc.collect()
+    pruefe(len(list(BDIR.glob("auto_ki_backup_*.db"))) == erwartet and not list(BDIR.glob("*.part*")), f"T9 Speichergrenze: {name}")
+
 # --- Abschluss -------------------------------------------------------------------
 socket.socket.connect = _echt_connect
 gc.collect()
