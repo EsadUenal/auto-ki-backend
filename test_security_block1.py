@@ -123,6 +123,9 @@ ADMIN_ROUTEN = {
     "/api/v1/admin/speichern":         {"daten": {}},
     "/api/v1/admin/luecken-entwurf":   {"marke": "BMW", "modell": "3er", "generation": "G20"},
     "/api/v1/admin/luecken-speichern": {"baureihe_id": "x", "daten": {}},
+    # seit aefd8a5 (temporaere Gutschrift fuer Testkonten); vorher fehlte sie in dieser Liste,
+    # die Strukturpruefung meldete deshalb "Routen=8, erwartet=7" bei vollstaendigem Schutz.
+    "/api/v1/admin/grant-kaufchecks":  {"email": "niemand@example.invalid", "anzahl": 1},
 }
 
 # Struktur: jede Admin-Route prueft den Admin-Key, keine den Consumer-Key.
