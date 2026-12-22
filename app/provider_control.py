@@ -264,6 +264,39 @@ def log_provider_event(
     )
 
 
+# ── Abgelehnte Startversuche (Soft-Launch-Beobachtung) ───────────────────────
+# Getrennt gezaehlt werden abgewiesene STARTVERSUCHE (keine Personen, keine Wartenden):
+#   gesamtgrenze  alle Plaetze (PROVIDER_GLOBAL_MAX_CONCURRENT, Standard 32) belegt
+#   reservegrenze nicht bevorzugte Aktionen haben ihren Anteil (Gesamt - Reserve, Standard 24) ausgeschoepft
+#   kontogrenze   dasselbe Konto bzw. dieselbe IP hat bereits PROVIDER_USER_MAX_CONCURRENT Aktionen laufen
+# Ablage je UTC-Tag in usage_taeglich unter einem Systemschluessel, ohne Konto-/IP-Bezug.
+ABLEHNUNG_SCHLUESSEL = "system:kapazitaet"
+ABLEHNUNG_GESAMT = "ablehnung_gesamtgrenze"
+ABLEHNUNG_RESERVE = "ablehnung_reservegrenze"
+ABLEHNUNG_KONTO = "ablehnung_kontogrenze"
+_ABLEHNUNG_OHNE_GRENZE = 10 ** 12
+
+
+def _zaehle_ablehnung(grund: str, feature: str, bevorzugt: bool, belegt: int, andere: int) -> None:
+    log.warning(
+        "provider_ablehnung grund=%s feature=%s bevorzugt=%s belegt=%d/%d andere=%d/%d",
+        grund.removeprefix("ablehnung_"), feature, "ja" if bevorzugt else "nein",
+        belegt, PROVIDER_GLOBAL_MAX_CONCURRENT, andere, PROVIDER_GLOBAL_MAX_CONCURRENT - _check_reserve(),
+    )
+    try:
+        from app.usage_limit import verbrauche_tag
+        verbrauche_tag(ABLEHNUNG_SCHLUESSEL, grund, _ABLEHNUNG_OHNE_GRENZE)
+    except Exception as exc:   # Zaehlen darf die Ablehnung nie verhindern oder veraendern
+        log.warning("provider_ablehnung zaehlfehler=%s", type(exc).__name__)
+
+
+def ablehnungen_tag(tag: str | None = None) -> dict[str, int]:
+    """Stand der drei Ablehnungszaehler fuer einen UTC-Tag (Standard: heute)."""
+    from app.usage_limit import stand_tag
+    return {g.removeprefix("ablehnung_"): stand_tag(ABLEHNUNG_SCHLUESSEL, g, tag)
+            for g in (ABLEHNUNG_GESAMT, ABLEHNUNG_RESERVE, ABLEHNUNG_KONTO)}
+
+
 @asynccontextmanager
 async def provider_scope(feature: str, *, key: str = "anonymous", bevorzugt: bool = False):
     """Begrenzt Calls und parallele Aktionen; verschachtelte Scopes teilen Budget.
@@ -279,19 +312,28 @@ async def provider_scope(feature: str, *, key: str = "anonymous", bevorzugt: boo
     limits = dict(PROVIDER_FEATURE_LIMITS.get(feature, PROVIDER_FEATURE_LIMITS["unscoped"]))
     global _global_active, _other_active
     ist_check = bool(bevorzugt)
+    grund = None
     with _counter_lock:
         key_active = _active_by_key.get(key, 0)
         if _global_active >= PROVIDER_GLOBAL_MAX_CONCURRENT:
-            raise ProviderCapacityExceeded("Der Dienst ist momentan ausgelastet.")
-        if (not ist_check
+            grund = ABLEHNUNG_GESAMT
+        elif (not ist_check
                 and _other_active >= PROVIDER_GLOBAL_MAX_CONCURRENT - _check_reserve()):
-            raise ProviderCapacityExceeded("Der Dienst ist momentan ausgelastet.")
-        if key_active >= PROVIDER_USER_MAX_CONCURRENT:
-            raise ProviderCapacityExceeded("Für dieses Konto laufen bereits Analysen.")
-        _global_active += 1
-        if not ist_check:
-            _other_active += 1
-        _active_by_key[key] = key_active + 1
+            grund = ABLEHNUNG_RESERVE
+        elif key_active >= PROVIDER_USER_MAX_CONCURRENT:
+            grund = ABLEHNUNG_KONTO
+        else:
+            _global_active += 1
+            if not ist_check:
+                _other_active += 1
+            _active_by_key[key] = key_active + 1
+        belegt, andere = _global_active, _other_active
+    if grund is not None:
+        # Zaehlen ausserhalb der Sperre (Datenbank); ein Zaehlfehler aendert die Ablehnung nie.
+        _zaehle_ablehnung(grund, feature, ist_check, belegt, andere)
+        raise ProviderCapacityExceeded(
+            "Für dieses Konto laufen bereits Analysen." if grund == ABLEHNUNG_KONTO
+            else "Der Dienst ist momentan ausgelastet.")
 
     scope = ProviderScope(feature, limits, key)
     token = _scope_var.set(scope)
