@@ -143,6 +143,37 @@ check("P10 HTML: Reset-Link und -Texte, nichts von der Bestätigungsmail übrig"
       and "bestätige" not in html_inhalt and "Neues Passwort festlegen" in html_inhalt
       and "Minuten gültig" in html_inhalt and "registriert" not in html_inhalt)
 
+# P12 Nebenläufigkeit: gleichzeitige Anträge überschreiten das Stundenlimit nicht,
+#     gleichzeitiges Einlösen desselben Links gelingt genau einmal.
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+uid3 = konto("parallel@test.de")
+with ThreadPoolExecutor(max_workers=10) as pool:
+    erg = list(pool.map(lambda _: auth.erzeuge_reset_token(uid3), range(10)))
+with db.get_conn() as conn:
+    anzahl3 = conn.execute("SELECT COUNT(*) FROM passwort_reset WHERE user_id=?", (uid3,)).fetchone()[0]
+check("P12 10 gleichzeitige Anträge: höchstens 3 Token erzeugt, genau 1 offen",
+      sum(1 for t in erg if t) == anzahl3 == 3 and len(offene_token(uid3)) == 1, f"erzeugt={sum(1 for t in erg if t)} db={anzahl3}")
+uid4 = konto("einloesen@test.de")
+t4 = auth.erzeuge_reset_token(uid4)
+with ThreadPoolExecutor(max_workers=6) as pool:
+    codes = list(pool.map(lambda i: TestClient(app, raise_server_exceptions=False).post(
+        SETZEN, json={"token": t4, "neues_passwort": f"parallelPw{i}xx"}, headers=H).status_code, range(6)))
+check("P12 6 gleichzeitige Einlösungen desselben Links: genau eine erfolgreich", sorted(codes) == [200, 400, 400, 400, 400, 400],
+      str(codes))
+
+# P13 Mailer-Fehler: nie eine Ausnahme nach außen, Rückgabe False, Log ohne Adresse/Token
+_alt_aktiv, _alt_senden = mailer.config.MAIL_AKTIV, mailer._sende_ueber_brevo
+mailer.config.MAIL_AKTIV = False
+r_aus = mailer.sende_passwort_reset_mail("geheim@test.de", "TOKENABC", user_id=7)
+mailer.config.MAIL_AKTIV = True
+mailer._sende_ueber_brevo = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("brevo 500 geheim@test.de"))
+r_fehler = mailer.sende_passwort_reset_mail("geheim@test.de", "TOKENABC", user_id=7)
+mailer.config.MAIL_AKTIV, mailer._sende_ueber_brevo = _alt_aktiv, _alt_senden
+mail_log = "\n".join(z for z in LOG.zeilen if "Passwort-Reset-Mail" in z)
+check("P13 Mailer ohne Konfiguration und bei Anbieterfehler: False, keine Ausnahme, Log ohne Adresse/Token",
+      r_aus is False and r_fehler is False and "geheim@test.de" not in mail_log and "TOKENABC" not in mail_log
+      and "RuntimeError" in mail_log and "kein Mailversand konfiguriert" in mail_log)
+
 alles = "\n".join(LOG.zeilen)
 check("P11 Logs ohne Adresse und Token",
       "reset@test.de" not in alles and "limit@test.de" not in alles and token not in alles and t_neu not in alles)

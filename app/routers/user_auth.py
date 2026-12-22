@@ -646,6 +646,9 @@ def erzeuge_reset_token(user_id: int) -> str | None:
               ).strftime("%Y-%m-%d %H:%M:%S")
     token = secrets.token_urlsafe(32)
     with get_conn() as conn:
+        # Schreibsperre VOR dem Zählen: sonst lesen gleichzeitige Anträge denselben Stand und
+        # überschreiten gemeinsam das Stundenlimit (belegt: 10 parallele Anträge -> 10 Token).
+        conn.execute("BEGIN IMMEDIATE")
         anzahl = conn.execute("SELECT COUNT(*) FROM passwort_reset WHERE user_id=? AND erstellt_at > ?",
                               (user_id, eine_stunde)).fetchone()[0]
         if anzahl >= PASSWORT_RESET_MAX_PRO_STUNDE:
