@@ -63,6 +63,28 @@ def child(filename: str) -> None:
     socket.socket.connect = socket_connect
     socket.socket.connect_ex = blocked
     socket.create_connection = blocked
+    # asyncio (unter Windows ProactorEventLoop/ConnectEx) verbindet nicht über
+    # socket.socket.connect. Darum zusätzlich: keine Namensauflösung außer localhost
+    # und kein sock_connect der Ereignisschleifen (httpx.AsyncClient, google-genai, Tavily).
+    import asyncio.proactor_events
+    import asyncio.selector_events
+    original_getaddrinfo = socket.getaddrinfo
+    lokal = {None, "", "localhost", "127.0.0.1", "::1"}
+
+    def getaddrinfo(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name in lokal or getattr(pair_state, "active", False):
+            return original_getaddrinfo(host, *args, **kwargs)
+        return blocked()
+
+    async def sock_connect_blocked(self, sock, address):
+        return blocked()
+
+    socket.getaddrinfo = getaddrinfo
+    socket.gethostbyname = blocked
+    socket.gethostbyname_ex = blocked
+    asyncio.proactor_events.BaseProactorEventLoop.sock_connect = sock_connect_blocked
+    asyncio.selector_events.BaseSelectorEventLoop.sock_connect = sock_connect_blocked
     original_connect = sqlite3.connect
     live = (Path(os.environ.get("LOCALAPPDATA", "")) / "auto-ki-backend").resolve()
 
