@@ -150,7 +150,14 @@ class LueckenSpeichernRequest(BaseModel):
 
 class GrantKaufchecksRequest(BaseModel):
     email: str
-    anzahl: int    # additiv (kein Reset/Ueberschreiben), muss > 0 sein
+    anzahl: int    # additiv (kein Reset/Ueberschreiben), 1 bis ADMIN_GUTSCHRIFT_MAX
+
+
+# Obergrenze je Aufruf. Die Gutschrift ist fuer Einzelfaelle gedacht (Esad schreibt sich
+# selbst oder einem Testkonto Checks gut). Ein Tippfehler wie 1000 statt 10 soll nicht
+# stillschweigend durchgehen; wer mehr braucht, ruft mehrfach auf und sieht jedes Mal
+# vorher/nachher.
+ADMIN_GUTSCHRIFT_MAX = 50
 
 
 # ---------- Endpunkte ----------
@@ -432,15 +439,26 @@ def client_ip_diagnose(request: Request):
 
 @router.post("/grant-kaufchecks", summary="Schreibt additiv KaufChecks auf einen Account gut (Admin-Key)")
 def grant_kaufchecks(body: GrantKaufchecksRequest, request: Request):
+    """Manuelle KaufCheck-Gutschrift (Entscheidung 9 vom 22.12.2026: bleibt erhalten).
+
+    Absicherung:
+      - nur mit Admin-Key (fail-closed, siehe verify_admin_key), vor jeder DB-Abfrage
+      - 1 bis ADMIN_GUTSCHRIFT_MAX je Aufruf, additiv, nie ueberschreibend
+      - E-Mail wie bei Registrierung/Login normalisiert (strip + lower)
+      - geloeschte Konten bekommen nichts gutgeschrieben
+      - jede Gutschrift steht im Log (Konto-ID, Anzahl, vorher/nachher), ohne E-Mail-Adresse
+    """
     verify_admin_key(request)
-    if body.anzahl <= 0:
+    if body.anzahl <= 0 or body.anzahl > ADMIN_GUTSCHRIFT_MAX:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"fehler": {"code": "invalid_anzahl", "nachricht": "anzahl muss > 0 sein."}},
+            detail={"fehler": {"code": "invalid_anzahl",
+                               "nachricht": f"anzahl muss zwischen 1 und {ADMIN_GUTSCHRIFT_MAX} liegen."}},
         )
+    email = (body.email or "").strip().lower()
     with get_conn() as conn:
         vorher = conn.execute(
-            "SELECT id, kaufchecks_verbleibend FROM users WHERE email=?", (body.email,)
+            "SELECT id, kaufchecks_verbleibend FROM users WHERE email=? AND deleted_at IS NULL", (email,)
         ).fetchone()
         if vorher is None:
             raise HTTPException(
@@ -448,14 +466,18 @@ def grant_kaufchecks(body: GrantKaufchecksRequest, request: Request):
                 detail={"fehler": {"code": "not_found", "nachricht": "Kein Account mit dieser E-Mail."}},
             )
         conn.execute(
-            "UPDATE users SET kaufchecks_verbleibend = kaufchecks_verbleibend + ? WHERE email=?",
-            (body.anzahl, body.email),
+            "UPDATE users SET kaufchecks_verbleibend = kaufchecks_verbleibend + ? WHERE id=?",
+            (body.anzahl, vorher["id"]),
         )
         nachher = conn.execute(
-            "SELECT id, kaufchecks_verbleibend FROM users WHERE email=?", (body.email,)
+            "SELECT kaufchecks_verbleibend FROM users WHERE id=?", (vorher["id"],)
         ).fetchone()
+    log.warning(
+        "admin_gutschrift user_id=%s anzahl=%s vorher=%s nachher=%s",
+        vorher["id"], body.anzahl, vorher["kaufchecks_verbleibend"], nachher["kaufchecks_verbleibend"],
+    )
     return {
-        "email": body.email,
+        "email": email,
         "kaufchecks_verbleibend_vorher": vorher["kaufchecks_verbleibend"],
         "kaufchecks_verbleibend_nachher": nachher["kaufchecks_verbleibend"],
     }
