@@ -8,6 +8,7 @@ JWT:               python-jose, HS256, 7-Tage-Ablauf (konfigurierbar).
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 import sqlite3
 import threading
@@ -23,14 +24,16 @@ from app.client_ip import limit_schluessel
 from app.config import (
     COOKIE_SECURE, EMAIL_MAX_ZEICHEN, EMAIL_VERIFIKATION_AKTIV,
     EMAIL_VERIFIKATION_GUELTIG_STUNDEN, IS_PRODUCTION, JWT_EXPIRE_DAYS, JWT_SECRET,
+    PASSWORT_RESET_GUELTIG_MINUTEN, PASSWORT_RESET_MAX_PRO_STUNDE,
     PASSWORT_MAX_BYTES, PASSWORT_MIN_ZEICHEN,
 )
 from app.database import get_conn
 from app.einwilligung import require_agb, record as record_einwilligung, ART_AGB
 from app.entitlements import has_dealer_access
-from app.mailer import sende_bestaetigungsmail
+from app.mailer import sende_bestaetigungsmail, sende_passwort_reset_mail
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+log = logging.getLogger(__name__)
 # Eigene Limiter-Instanz wie in chat.py/kaufcheck.py/verkaufscheck.py — dediziertes,
 # strengeres Limit für Login/Registrierung (Brute-Force- bzw. Spam-Schutz) zusätzlich
 # zum globalen Default-Limit (siehe app/main.py SlowAPIMiddleware).
@@ -607,3 +610,110 @@ def resend_verification(request: Request, user_id: int = Depends(get_current_use
         antwort["verifikationstoken_dev"] = token
     return antwort
 
+
+
+# ── Passwort zuruecksetzen (R-05) ────────────────────────────────────────────
+#
+# Ablauf: Adresse eingeben -> Mail mit Einmal-Link (Token nur als Hash gespeichert,
+# PASSWORT_RESET_GUELTIG_MINUTEN gueltig) -> neues Passwort setzen -> alle bisherigen
+# Sitzungen werden ungueltig (auth_version), keine automatische Anmeldung.
+# Kein Orakel: "Passwort vergessen" antwortet fuer bekannte, unbekannte und geloeschte
+# Adressen gleich; ungueltige, abgelaufene und benutzte Links sind ununterscheidbar.
+
+PASSWORT_RESET_ANTWORT = ("Wenn zu dieser Adresse ein Konto besteht, haben wir dir einen Link zum "
+                          "Zurücksetzen geschickt. Bitte sieh auch im Spam-Ordner nach.")
+
+
+class PasswortVergessenBody(BaseModel):
+    email: str
+
+
+class PasswortZuruecksetzenBody(BaseModel):
+    token: str
+    neues_passwort: str
+
+    @field_validator("neues_passwort")
+    @classmethod
+    def _neues_pw(cls, v: str) -> str:
+        return _pruefe_passwort(v, "Neues Passwort")
+
+
+def erzeuge_reset_token(user_id: int) -> str | None:
+    """Neuer Einmal-Token; frueher ausgestellte offene Token verfallen. None, wenn das
+    Stundenlimit je Konto erreicht ist (Schutz vor Mailflut an fremde Adressen)."""
+    eine_stunde = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    ablauf = (datetime.now(timezone.utc) + timedelta(minutes=PASSWORT_RESET_GUELTIG_MINUTEN)
+              ).strftime("%Y-%m-%d %H:%M:%S")
+    token = secrets.token_urlsafe(32)
+    with get_conn() as conn:
+        anzahl = conn.execute("SELECT COUNT(*) FROM passwort_reset WHERE user_id=? AND erstellt_at > ?",
+                              (user_id, eine_stunde)).fetchone()[0]
+        if anzahl >= PASSWORT_RESET_MAX_PRO_STUNDE:
+            return None
+        conn.execute("UPDATE passwort_reset SET eingeloest_at = CURRENT_TIMESTAMP "
+                     "WHERE user_id=? AND eingeloest_at IS NULL", (user_id,))
+        conn.execute("INSERT INTO passwort_reset (token_hash, user_id, laeuft_ab_at) VALUES (?,?,?)",
+                     (_token_hash(token), user_id, ablauf))
+        conn.commit()
+    return token
+
+
+def _reset_mail_im_hintergrund(email: str, token: str, user_id: int) -> None:
+    threading.Thread(target=sende_passwort_reset_mail, args=(email, token),
+                     kwargs={"user_id": user_id}, name="passwort_reset_mail", daemon=True).start()
+
+
+@router.post("/passwort-vergessen")
+@limiter.limit("5/minute")
+def passwort_vergessen(body: PasswortVergessenBody, request: Request):
+    """Fordert einen Link zum Zuruecksetzen an. Antwortet immer gleich."""
+    email = (body.email or "").strip().lower()
+    if email and len(email) <= EMAIL_MAX_ZEICHEN:
+        with get_conn() as conn:
+            row = conn.execute("SELECT id, email FROM users WHERE email=? AND deleted_at IS NULL",
+                               (email,)).fetchone()
+        if row:
+            token = erzeuge_reset_token(int(row["id"]))
+            if token:
+                _reset_mail_im_hintergrund(row["email"], token, int(row["id"]))
+            else:
+                log.info("Passwort-Reset: Stundenlimit erreicht (user_id=%s), keine Mail.", row["id"])
+    return {"ok": True, "nachricht": PASSWORT_RESET_ANTWORT}
+
+
+@router.post("/passwort-zuruecksetzen")
+@limiter.limit("10/minute")
+def passwort_zuruecksetzen(body: PasswortZuruecksetzenBody, request: Request, response: Response):
+    """Setzt das Passwort mit einem gueltigen Einmal-Link neu und beendet alle Sitzungen."""
+    ungueltig = HTTPException(
+        status_code=400,
+        detail={"fehler": {"code": "token_ungueltig",
+                           "nachricht": "Dieser Link ist ungültig oder abgelaufen. Bitte fordere einen neuen an."}},
+    )
+    token = body.token or ""
+    if not token or len(token) > 512:
+        raise ungueltig
+    neuer_hash = _hash_pw(body.neues_passwort)
+    jetzt = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    h = _token_hash(token)
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT r.user_id FROM passwort_reset r JOIN users u ON u.id = r.user_id "
+            "WHERE r.token_hash=? AND u.deleted_at IS NULL", (h,)).fetchone()
+        if not row:
+            raise ungueltig
+        cur = conn.execute(
+            "UPDATE passwort_reset SET eingeloest_at = CURRENT_TIMESTAMP "
+            "WHERE token_hash=? AND eingeloest_at IS NULL AND laeuft_ab_at > ?", (h, jetzt))
+        if cur.rowcount != 1:
+            conn.commit()
+            raise ungueltig
+        uid = int(row["user_id"])
+        conn.execute("UPDATE users SET password_hash=?, auth_version = auth_version + 1 WHERE id=?",
+                     (neuer_hash, uid))
+        conn.execute("UPDATE passwort_reset SET eingeloest_at = CURRENT_TIMESTAMP "
+                     "WHERE user_id=? AND eingeloest_at IS NULL", (uid,))
+        conn.commit()
+    log.info("Passwort zurueckgesetzt (user_id=%s), alle Sitzungen beendet.", uid)
+    response.delete_cookie(COOKIE_NAME, **COOKIE_OPTS)
+    return {"ok": True}

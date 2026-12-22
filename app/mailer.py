@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 
 BETREFF_BESTAETIGUNG = "Bitte bestätige deine E-Mail-Adresse für ENFAL"
 BETREFF_BETA_EINLADUNG = "Deine Einladung zur ENFAL Closed Beta"
+BETREFF_PASSWORT_RESET = "Dein Link zum Zurücksetzen des ENFAL-Passworts"
 BREVO_API_URL = "https://api.brevo.com/v3/smtp/email"
 
 # Markenfarbe (Tailwind orange-500, identisch zu den Buttons im Frontend —
@@ -164,6 +165,60 @@ def sende_bestaetigungsmail(empfaenger: str, token: str, *, user_id: int | None 
         return False
     log.info("Bestaetigungsmail versendet (user_id=%s).", user_id)
     return True
+
+# ── Passwort zuruecksetzen (R-05) ────────────────────────────────────────────
+# Gleicher schlichter Aufbau wie die Bestaetigungsmail. Der Token steht im
+# URL-Fragment (#token=...): Browser senden Fragmente nicht an Server, er landet
+# deshalb in keinem Zugriffsprotokoll.
+
+def passwort_reset_link(token: str) -> str:
+    return f"{config.FRONTEND_URL.rstrip('/')}/passwort-zuruecksetzen#token={token}"
+
+
+def _passwort_reset_text(token: str) -> str:
+    minuten = config.PASSWORT_RESET_GUELTIG_MINUTEN
+    return (
+        "Hallo,\n\n"
+        "für dein ENFAL-Konto wurde ein neues Passwort angefordert. Über diesen Link legst du es fest:\n\n"
+        f"{passwort_reset_link(token)}\n\n"
+        f"Der Link ist {minuten} Minuten gültig und kann einmal verwendet werden. Danach bist du auf allen "
+        "Geräten abgemeldet.\n"
+        "Wenn du kein neues Passwort angefordert hast, kannst du diese Nachricht ignorieren; dein Passwort "
+        "bleibt dann unverändert.\n\n"
+        "ENFAL\n"
+    )
+
+
+def _passwort_reset_html(token: str) -> str:
+    link = html.escape(passwort_reset_link(token), quote=True)
+    minuten = config.PASSWORT_RESET_GUELTIG_MINUTEN
+    return (
+        _bestaetigungshtml(token)
+        .replace(html.escape(bestaetigungslink(token), quote=True), link)
+        .replace("bitte bestätige deine E-Mail-Adresse für dein ENFAL-Konto.",
+                 "für dein ENFAL-Konto wurde ein neues Passwort angefordert.")
+        .replace("E-Mail-Adresse bestätigen", "Neues Passwort festlegen")
+        .replace(f"Der Link ist {config.EMAIL_VERIFIKATION_GUELTIG_STUNDEN} Stunden gültig und kann einmal verwendet werden.",
+                 f"Der Link ist {minuten} Minuten gültig und kann einmal verwendet werden. "
+                 "Danach bist du auf allen Geräten abgemeldet.")
+        .replace("Wenn du dich nicht bei ENFAL registriert hast, kannst du diese Nachricht ignorieren.",
+                 "Wenn du kein neues Passwort angefordert hast, kannst du diese Nachricht ignorieren.")
+    )
+
+
+def sende_passwort_reset_mail(empfaenger: str, token: str, *, user_id: int | None = None) -> bool:
+    """Verschickt den Link zum Zuruecksetzen. Wirft nie; im Log stehen weder Adresse noch Token."""
+    if not config.MAIL_AKTIV:
+        log.error("Passwort-Reset-Mail NICHT versendet (user_id=%s): kein Mailversand konfiguriert.", user_id)
+        return False
+    try:
+        _sende_ueber_brevo(empfaenger, BETREFF_PASSWORT_RESET, _passwort_reset_text(token), _passwort_reset_html(token))
+    except Exception as exc:
+        log.error("Passwort-Reset-Mail fehlgeschlagen (user_id=%s): %s", user_id, type(exc).__name__)
+        return False
+    log.info("Passwort-Reset-Mail versendet (user_id=%s).", user_id)
+    return True
+
 
 # ── Closed-Beta-Einladung (Release-Schritt 10) ───────────────────────────────
 #
