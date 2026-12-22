@@ -104,7 +104,9 @@ def child(filename: str) -> None:
     source = (ROOT / filename).read_text(encoding="utf-8-sig")
     if "TextIOWrapper" not in source and ("import pytest" in source or "from pytest" in source or "def test_" in source):
         import pytest
-        raise SystemExit(pytest.main([filename, "-q", "--tb=short"]))
+        # pytest-asyncio laeuft sonst im strikten Modus: unmarkierte async-Tests werden gar
+        # nicht ausgefuehrt und als Fehler gemeldet (belegt 22.12.: 7 Dateien, 77 Tests).
+        raise SystemExit(pytest.main([filename, "-q", "--tb=short", "--asyncio-mode=auto"]))
     runpy.run_path(str(ROOT / filename), run_name="__main__")
 
 
