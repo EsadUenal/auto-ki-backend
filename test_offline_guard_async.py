@@ -10,6 +10,9 @@ lief deshalb an der Sperre vorbei. Geprüft wird ohne echten Außenkontakt:
   G4 asyncio.open_connection auf IP-Literal → OFFLINE_GUARD
   G5 socket.getaddrinfo für externen Namen → OFFLINE_GUARD; localhost bleibt auflösbar
   G6 asyncio-Ereignisschleife funktioniert weiter (interne Wecker-Sockets)
+  G7 keine Zugangsdaten im Testprozess (Provider-Schlüssel leer, .env-Laden abgeschaltet)
+  G8 Datenbank, Chroma und Backups liegen im Temp-Verzeichnis
+  G9 Zugriff auf die lokale Live-Datenbank wird abgewiesen
 Nur unter scripts/test_isolated.py sinnvoll (ohne Sperre wird die Datei übersprungen).
 
 Ausführen:  python scripts/test_isolated.py test_offline_guard_async.py
@@ -90,6 +93,26 @@ async def _schleife():
     await asyncio.sleep(0.01)
     return await asyncio.get_running_loop().run_in_executor(None, lambda: 42)
 check("G6 Ereignisschleife und Executor laufen weiter", asyncio.run(_schleife()) == 42)
+
+import sqlite3  # noqa: E402
+import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+import dotenv  # noqa: E402
+
+SCHLUESSEL = ("GEMINI_API_KEY", "TAVILY_API_KEY", "STRIPE_SECRET_KEY", "AUTO_KI_BREVO_API_KEY",
+              "MOBILE_DE_USERNAME", "MOBILE_DE_PASSWORD")
+check("G7 Provider-Schlüssel leer und .env-Laden abgeschaltet",
+      all(os.environ.get(k, "") == "" for k in SCHLUESSEL) and dotenv.load_dotenv() is False)
+tmp = Path(tempfile.gettempdir()).resolve()
+pfade = [Path(os.environ[k]).resolve() for k in ("AUTO_KI_DB_PATH", "AUTO_KI_CHROMA_PATH", "AUTO_KI_DB_BACKUP_DIR")]
+check("G8 Datenbank, Chroma und Backups im Temp-Verzeichnis", all(tmp in p.parents for p in pfade))
+live = Path(os.environ.get("LOCALAPPDATA", "")) / "auto-ki-backend" / "auto_ki.db"
+try:
+    sqlite3.connect(str(live))
+    fehler = None
+except BaseException as exc:   # noqa: BLE001
+    fehler = exc
+check("G9 Zugriff auf die lokale Live-Datenbank wird abgewiesen", _gesperrt(fehler) or "live database" in str(fehler))
 
 print()
 print(f"{len(FEHLER)} FEHLER" if FEHLER else "ALLE TESTS OK")
